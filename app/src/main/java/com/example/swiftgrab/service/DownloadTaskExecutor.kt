@@ -166,27 +166,46 @@ internal class DownloadTaskExecutor(
             val completed = DownloadFileManager.finalizeCompletedMedia(
                 context = app,
                 taskId = taskId,
-                isCanceled = { canceledTaskIds.contains(taskId) || DownloadFileManager.isTaskCanceled(taskId) }
+                isCanceled = { canceledTaskIds.contains(taskId) || DownloadFileManager.isTaskCanceled(taskId) },
+                deferStagingCleanup = true
             ) ?: throw IOException("Berkas unduhan selesai tidak ditemukan di direktori staging")
-
-            if (pausedTaskIds.contains(taskId) ||
-                canceledTaskIds.contains(taskId) ||
-                DownloadFileManager.isTaskCanceled(taskId) ||
-                !currentCoroutineContext().isActive
-            ) {
-                DownloadFileManager.rollbackExportedDownload(app, completed)
-                throw CancellationException("Download interrupted after export")
-            }
 
             val finalPath = completed.outputPath
             val finalSize = completed.fileSize.takeIf { it > 0L } ?: execState.totalBytes
             val completedFile = completed.file
-            updateTitleFromCompletedFileIfNeeded(task, completed, execState)
 
-            repository.markCompleted(taskId, finalPath, finalSize)
-            if (canceledTaskIds.contains(taskId) || DownloadFileManager.isTaskCanceled(taskId)) {
-                DownloadFileManager.rollbackExportedDownload(app, completed)
-                throw CancellationException("Download canceled during completion persistence")
+            withContext(NonCancellable) {
+                if (canceledTaskIds.contains(taskId) || DownloadFileManager.isTaskCanceled(taskId)) {
+                    DownloadFileManager.rollbackExportedDownload(app, completed)
+                    DownloadFileManager.cleanupTemporaryFiles(app, taskId)
+                    throw CancellationException("Download canceled during completion persistence")
+                }
+
+                runCatching {
+                    updateTitleFromCompletedFileIfNeeded(task, completed, execState)
+                }
+
+                var persistError: Throwable? = null
+                try {
+                    repository.markCompleted(taskId, finalPath, finalSize)
+                } catch (t: Throwable) {
+                    persistError = t
+                }
+                if (persistError != null) {
+                    try {
+                        repository.markCompleted(taskId, finalPath, finalSize)
+                        persistError = null
+                    } catch (retryError: Throwable) {
+                        persistError = retryError
+                    }
+                }
+                if (persistError != null) {
+                    throw persistError
+                }
+
+                // Ekspor berhasil dan Room sudah menyimpan COMPLETED: hapus staging dan abaikan pause terlambat
+                pausedTaskIds.remove(taskId)
+                DownloadFileManager.cleanupTemporaryFiles(app, taskId)
             }
 
             // Pemindaian MediaScannerConnection dipanggil satu kali di sini setelah persistensi berhasil
@@ -373,7 +392,12 @@ internal class DownloadTaskExecutor(
         }
         val safeTaskId = taskId.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val copy = File(cookieCacheDir, "cookies_$safeTaskId.txt")
-        sourceCookiesFile.copyTo(copy, overwrite = true)
+        try {
+            sourceCookiesFile.copyTo(copy, overwrite = true)
+        } catch (t: Throwable) {
+            runCatching { copy.delete() }
+            throw t
+        }
         runCatching {
             copy.setReadable(false, false)
             copy.setReadable(true, true)

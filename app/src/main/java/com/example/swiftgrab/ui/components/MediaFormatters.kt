@@ -19,6 +19,13 @@ internal fun formatFileSize(bytes: Long): String {
     }
 }
 
+private val HTTP_403_REGEX =
+    Regex("""\b(?:http(?:/\d(?:\.\d)?)?\s+(?:error\s+)?403|status(?:\s+code)?\s*[:=]?\s*403)\b""", RegexOption.IGNORE_CASE)
+private val HTTP_404_REGEX =
+    Regex("""\b(?:http(?:/\d(?:\.\d)?)?\s+(?:error\s+)?404|status(?:\s+code)?\s*[:=]?\s*404)\b""", RegexOption.IGNORE_CASE)
+private val LEADING_ERROR_PREFIX_REGEX = Regex("""^(?:ERROR:\s*)+""", RegexOption.IGNORE_CASE)
+private val LEADING_EXTRACTOR_TAG_REGEX = Regex("""^\[[^\]]+]\s*""")
+
 @Composable
 internal fun parseDisplayError(errorMessage: String?): String {
     if (errorMessage.isNullOrBlank()) return stringResource(R.string.task_error_generic)
@@ -30,14 +37,25 @@ internal fun parseDisplayError(errorMessage: String?): String {
             stringResource(R.string.task_error_private)
         lower.contains("sign in") || lower.contains("login required") ->
             stringResource(R.string.task_error_login_required)
-        lower.contains("404") -> stringResource(R.string.task_error_404)
-        lower.contains("403") -> stringResource(R.string.task_error_403)
+        HTTP_404_REGEX.containsMatchIn(errorMessage) -> stringResource(R.string.task_error_404)
+        HTTP_403_REGEX.containsMatchIn(errorMessage) -> stringResource(R.string.task_error_403)
         lower.contains("network") || lower.contains("timed out") || lower.contains("timeout") ->
             stringResource(R.string.task_error_network)
         else -> {
-            val afterError = errorMessage.substringAfter("ERROR: ")
-            val cleanLine = afterError.substringAfter(": ").substringBefore("\n").trim()
-            cleanLine.ifBlank { errorMessage.substringBefore("\n").trim() }
+            val firstLine = errorMessage.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?: return stringResource(R.string.task_error_generic)
+            val withoutErrorPrefix = firstLine.replaceFirst(LEADING_ERROR_PREFIX_REGEX, "").trim()
+            val strippedTag = withoutErrorPrefix.replaceFirst(LEADING_EXTRACTOR_TAG_REGEX, "").trim()
+            val cleanLine = if (strippedTag.contains(": ") &&
+                (firstLine.startsWith("ERROR:", ignoreCase = true) || firstLine.startsWith("["))
+            ) {
+                strippedTag.substringAfter(": ").trim().ifBlank { strippedTag }
+            } else {
+                withoutErrorPrefix.ifBlank { strippedTag }
+            }
+            cleanLine.ifBlank { firstLine }
         }
     }
 }

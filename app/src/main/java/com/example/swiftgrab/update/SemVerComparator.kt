@@ -43,17 +43,26 @@ internal object SemVerComparator {
         for (i in 0 until minLen) {
             val id1 = ids1[i]
             val id2 = ids2[i]
-            val num1 = id1.toLongOrNull()
-            val num2 = id2.toLongOrNull()
+            val isNum1 = isAsciiDigits(id1)
+            val isNum2 = isAsciiDigits(id2)
             val cmp = when {
-                num1 != null && num2 != null -> num1.compareTo(num2)
-                num1 != null -> -1
-                num2 != null -> 1
+                isNum1 && isNum2 -> compareUnsignedNumeric(id1, id2)
+                isNum1 -> -1
+                isNum2 -> 1
                 else -> id1.compareTo(id2)
             }
             if (cmp != 0) return cmp
         }
         return ids1.size.compareTo(ids2.size)
+    }
+
+    private fun isAsciiDigits(value: String): Boolean =
+        value.isNotEmpty() && value.all { it in '0'..'9' }
+
+    private fun compareUnsignedNumeric(left: String, right: String): Int {
+        val a = left.trimStart('0').ifEmpty { "0" }
+        val b = right.trimStart('0').ifEmpty { "0" }
+        return if (a.length != b.length) a.length.compareTo(b.length) else a.compareTo(b)
     }
 
     fun parseSemVerOrNull(raw: String): ParsedSemVer? {

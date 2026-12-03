@@ -94,6 +94,7 @@
     <string name="share_chooser_title">Bagikan berkas via</string>
     <string name="settings_ytdlp_update">Pembaruan Ekstraktor (yt-dlp)</string>
     <string name="settings_ytdlp_version">Versi yt-dlp: %s</string>
+    <string name="ytdlp_version_unknown">Menunggu inisialisasi…</string>
     <string name="btn_check_ytdlp_update">Periksa Pembaruan yt-dlp</string>
     <string name="ytdlp_updating">Memeriksa dan memperbarui yt-dlp…</string>
     <string name="ytdlp_update_success">Pembaruan berhasil! Versi terbaru: %s</string>
@@ -174,7 +175,6 @@
     <string name="update_dialog_retry">Coba Unduh Lagi</string>
     <string name="update_downloading_desc">Mengunduh berkas APK pembaruan…</string>
     <string name="update_paused_desc">Unduhan APK dijeda (menunggu jaringan)…</string>
-    <string name="update_waiting_desc">Menunggu layanan DownloadManager sistem…</string>
     <string name="update_permission_required_desc">Aktifkan izin \"Install aplikasi tidak dikenal\" untuk SwiftGrab agar dapat memasang pembaruan.</string>
     <string name="update_ready_to_install_desc">Berkas APK siap dipasang. Ketuk Install Sekarang jika pemasang sistem tidak terbuka otomatis.</string>
     <string name="update_notification_text">Versi baru SwiftGrab tersedia. Ketuk untuk mengunduh &amp; memasang.</string>

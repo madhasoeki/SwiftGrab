@@ -20,7 +20,9 @@ class UrlValidatorSecurityTest {
             "https://[::ffff:127.0.0.1]/mapped",
             "https://[::ffff:192.168.1.10]/mapped-lan",
             "https://[64:ff9b::10.0.0.1]/nat64",
-            "https://2001:4860:4860::8888/watch"
+            "https://2001:4860:4860::8888/watch",
+            "https://[2001:4860:0:0:0:0:8.8.8.8::]/watch",
+            "https://[2001:4860:4860::+1]/watch"
         )
         blockedIpv6.forEach { url ->
             assertFalse("Expected blocked IPv6 URL: $url", UrlValidator.isValidWebUrl(url))

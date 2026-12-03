@@ -24,8 +24,43 @@ class AppUpdateSecurityTest {
         assertTrue(SemVerComparator.isNewerVersion("1.0.0-beta", "1.0.0-alpha.9"))
         assertTrue(SemVerComparator.isNewerVersion("1.0.0-alpha.2", "1.0.0-alpha.1"))
         assertTrue(SemVerComparator.isNewerVersion("1.0.1.hotfix", "1.0.0"))
+        assertTrue(SemVerComparator.isNewerVersion("1.2.3--1", "1.2.3-0"))
         assertFalse(SemVerComparator.isNewerVersion("1.0.0-alpha", "1.0.0"))
         assertEquals(0, SemVerComparator.compareSemVer("v1.2.3+build45", "1.2.3"))
+    }
+
+    @Test
+    fun `evaluateReleasePayload reports Error for unparseable version tags or untrusted checksums URL`() {
+        val unparseableTagPayload = """{"tag_name":"latest","draft":false,"prerelease":false,"assets":[]}"""
+        val invalidVersionResult = GitHubReleaseParser.evaluateReleasePayload(
+            jsonBody = unparseableTagPayload,
+            currentVersionName = "0.0.6",
+            supportedAbis = arrayOf("arm64-v8a")
+        )
+        assertTrue(invalidVersionResult is AppUpdateCheckResult.Error)
+
+        val badChecksumsPayload = """
+            {
+              "tag_name": "v0.0.7",
+              "html_url": "https://github.com/madhasoeki/SwiftGrab/releases/tag/v0.0.7",
+              "assets": [
+                {
+                  "name": "checksums.txt",
+                  "browser_download_url": "https://evil.example/checksums.txt"
+                },
+                {
+                  "name": "SwiftGrab-v0.0.7-arm64-v8a.apk",
+                  "browser_download_url": "https://github.com/madhasoeki/SwiftGrab/releases/download/v0.0.7/SwiftGrab-v0.0.7-arm64-v8a.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val badChecksumResult = GitHubReleaseParser.evaluateReleasePayload(
+            jsonBody = badChecksumsPayload,
+            currentVersionName = "0.0.6",
+            supportedAbis = arrayOf("arm64-v8a")
+        )
+        assertTrue(badChecksumResult is AppUpdateCheckResult.Error)
     }
 
     @Test
@@ -47,10 +82,13 @@ class AppUpdateSecurityTest {
     }
 
     @Test
-    fun `detectAbiInAssetName treats universal marker as ABI-agnostic even alongside ABI tokens`() {
+    fun `detectAbiInAssetName and selectBestApkAsset require delimited universal marker`() {
         assertNull(GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-universal-v0.0.8.apk"))
         assertNull(GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-arm64-v8a-universal-release.apk"))
         assertEquals("arm64-v8a", GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-v0.0.8-arm64-v8a.apk"))
+
+        val nonUniversalX86 = ReleaseAsset("SwiftGrab-nonuniversal-x86.apk", "https://github.com/madhasoeki/SwiftGrab/releases/download/v0.0.8/nonuniversal.apk")
+        assertNull(GitHubReleaseParser.selectBestApkAsset(listOf(nonUniversalX86), arrayOf("arm64-v8a")))
     }
 
     @Test

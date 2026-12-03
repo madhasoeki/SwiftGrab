@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 enum class TaskFilter(
@@ -99,7 +100,7 @@ data class DownloadUiState(
     val activeFilter: TaskFilter = TaskFilter.ALL,
     val clipboardSuggestionUrl: String? = null,
     val isEngineReady: Boolean = false,
-    val ytDlpVersion: String = "Siap",
+    val ytDlpVersion: String = "",
     val ytdlUpdateStatus: YtDlpUpdateState = YtDlpUpdateState.Idle,
     val settings: SwiftGrabSettings = SwiftGrabSettings(),
     val isXLoggedIn: Boolean = false,
@@ -142,7 +143,7 @@ class DownloadViewModel internal constructor(
 
     private val _activeFilter = MutableStateFlow(TaskFilter.ALL)
     private val _clipboardSuggestionUrl = MutableStateFlow<String?>(null)
-    private val _ytDlpVersion = MutableStateFlow("Siap")
+    private val _ytDlpVersion = MutableStateFlow("")
     private val _ytdlUpdateStatus = MutableStateFlow<YtDlpUpdateState>(YtDlpUpdateState.Idle)
     private val _isXLoggedIn = MutableStateFlow(false)
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
@@ -166,6 +167,7 @@ class DownloadViewModel internal constructor(
     private var apkEnqueueGeneration = 0L
     private var legacyPermissionRequestSeq = 0L
     private val xAuthGeneration = AtomicLong(0L)
+    private val activeLogoutCount = AtomicInteger(0)
     private val cookieMutationMutex = Mutex()
 
     init {
@@ -456,9 +458,11 @@ class DownloadViewModel internal constructor(
             val display = setStorageDirFromUri(uri)
             if (display != null) {
                 _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_storage_dir_updated, display))
-                if (capturedPending != null && _pendingLegacyStorageDownload.value === capturedPending) {
-                    _pendingLegacyStorageDownload.value = null
-                    _unacknowledgedLegacyPermissionRequest.value = null
+                if (capturedPending != null) {
+                    if (_pendingLegacyStorageDownload.value === capturedPending) {
+                        _pendingLegacyStorageDownload.value = null
+                        _unacknowledgedLegacyPermissionRequest.value = null
+                    }
                     dispatchPendingLegacyRequest(capturedPending)
                 }
             } else {
@@ -803,7 +807,7 @@ class DownloadViewModel internal constructor(
                     cookieGateway.hasValidXCookies()
                 }
             }
-            if (xAuthGeneration.get() == capturedGeneration) {
+            if (activeLogoutCount.get() == 0 && xAuthGeneration.get() == capturedGeneration) {
                 _isXLoggedIn.value = valid
             }
         }
@@ -811,12 +815,18 @@ class DownloadViewModel internal constructor(
 
     fun logoutXAccount() {
         xAuthGeneration.incrementAndGet()
+        activeLogoutCount.incrementAndGet()
         _isXLoggedIn.value = false
         viewModelScope.launch {
-            withContext(ioDispatcher) {
-                cookieMutationMutex.withLock {
-                    cookieGateway.clearXCookies()
+            try {
+                withContext(ioDispatcher) {
+                    cookieMutationMutex.withLock {
+                        cookieGateway.clearXCookies()
+                        xAuthGeneration.incrementAndGet()
+                    }
                 }
+            } finally {
+                activeLogoutCount.decrementAndGet()
             }
         }
     }

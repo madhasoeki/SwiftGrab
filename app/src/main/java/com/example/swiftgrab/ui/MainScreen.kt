@@ -178,13 +178,7 @@ fun MainRoute(
     LaunchedEffect(viewModel, context) {
         viewModel.uiEvents.collect { event ->
             when (event) {
-                is DownloadUiEvent.RequestLegacyStoragePermission -> {
-                    val prompt = viewModel.unacknowledgedLegacyPermissionRequest.value
-                    if (prompt != null) {
-                        viewModel.acknowledgeLegacyStoragePermissionPrompt(prompt.requestId)
-                        legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    }
-                }
+                is DownloadUiEvent.RequestLegacyStoragePermission -> Unit
                 is DownloadUiEvent.LaunchApkInstaller -> {
                     if (viewModel.canLaunchApkInstaller(event.downloadId, event.releaseTag) &&
                         !AppUpdateManager.launchApkInstaller(context, event.apkUri)

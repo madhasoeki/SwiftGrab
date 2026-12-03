@@ -8,7 +8,7 @@ import com.example.swiftgrab.data.db.DownloadDao
 import com.example.swiftgrab.data.db.DownloadStatus
 import com.example.swiftgrab.data.db.DownloadTaskEntity
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -41,7 +41,7 @@ class DownloadDaoTest {
     }
 
     @Test
-    fun `markCompleted does not overwrite canceled task`() = runBlocking {
+    fun `markCompleted does not overwrite canceled task`() = runTest {
         val canceled = DownloadTaskEntity(
             id = "task-canceled",
             url = "https://youtube.com/watch?v=c1",
@@ -63,7 +63,7 @@ class DownloadDaoTest {
     }
 
     @Test
-    fun `reconcileDownloadingTasksNotIn pauses only orphaned downloading tasks`() = runBlocking {
+    fun `reconcileDownloadingTasksNotIn pauses only orphaned downloading tasks`() = runTest {
         dao.upsertTask(
             DownloadTaskEntity(
                 id = "active-1",
@@ -94,7 +94,7 @@ class DownloadDaoTest {
     }
 
     @Test
-    fun `flushProgressAndReconcileToPaused saves latest progress before pausing`() = runBlocking {
+    fun `flushProgressAndReconcileToPaused saves latest progress before pausing`() = runTest {
         dao.upsertTask(
             DownloadTaskEntity(
                 id = "flush-1",
@@ -122,7 +122,7 @@ class DownloadDaoTest {
     }
 
     @Test
-    fun `upsertTask and deleteCompletedTasks manage lifecycle accurately`() = runBlocking {
+    fun `upsertTask and deleteCompletedTasks manage lifecycle accurately`() = runTest {
         dao.upsertTask(
             DownloadTaskEntity(
                 id = "done-1",
@@ -147,7 +147,7 @@ class DownloadDaoTest {
     }
 
     @Test
-    fun `claimQueuedTask atomically transitions QUEUED to DOWNLOADING and rejects non-queued states`() = runBlocking {
+    fun `claimQueuedTask atomically transitions QUEUED to DOWNLOADING and rejects non-queued states`() = runTest {
         dao.upsertTask(
             DownloadTaskEntity(
                 id = "claim-queued",
@@ -170,5 +170,31 @@ class DownloadDaoTest {
         // Second claim on the same now-DOWNLOADING task must affect 0 rows
         assertEquals(0, dao.claimQueuedTask("claim-queued"))
         assertEquals(0, dao.claimQueuedTask("claim-paused"))
+    }
+
+    @Test
+    fun `pauseIfActive pauses active tasks and never overwrites COMPLETED`() = runTest {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "active-task",
+                url = "https://youtube.com/watch?v=a1",
+                title = "Active",
+                status = DownloadStatus.DOWNLOADING
+            )
+        )
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "completed-task",
+                url = "https://youtube.com/watch?v=c2",
+                title = "Completed",
+                status = DownloadStatus.COMPLETED,
+                outputPath = "/sdcard/Download/SwiftGrab/c2.mp4"
+            )
+        )
+
+        assertEquals(1, dao.pauseIfActive("active-task", progress = 55f, downloadedBytes = 550L, totalBytes = 1000L))
+        assertEquals(DownloadStatus.PAUSED, dao.getTaskById("active-task")?.status)
+        assertEquals(0, dao.pauseIfActive("completed-task"))
+        assertEquals(DownloadStatus.COMPLETED, dao.getTaskById("completed-task")?.status)
     }
 }

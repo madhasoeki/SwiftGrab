@@ -105,6 +105,32 @@ class FakeDownloadDao : DownloadDao {
         return 1
     }
 
+    override suspend fun pauseIfActive(
+        id: String,
+        progress: Float?,
+        downloadedBytes: Long?,
+        totalBytes: Long?,
+        queuedStatus: DownloadStatus,
+        downloadingStatus: DownloadStatus,
+        pausedStatus: DownloadStatus,
+        updatedAt: Long
+    ): Int {
+        val current = tasks.value[id] ?: return 0
+        if (current.status != queuedStatus && current.status != downloadingStatus) return 0
+        tasks.value = tasks.value + (
+            id to current.copy(
+                status = pausedStatus,
+                progress = if (progress != null && progress >= 0f) progress else current.progress,
+                downloadedBytes = if (downloadedBytes != null && downloadedBytes >= 0L) downloadedBytes else current.downloadedBytes,
+                totalBytes = if (totalBytes != null && totalBytes >= 0L) totalBytes else current.totalBytes,
+                speed = "",
+                eta = "",
+                updatedAt = updatedAt
+            )
+        )
+        return 1
+    }
+
     override suspend fun updateStatus(
         id: String,
         status: DownloadStatus,

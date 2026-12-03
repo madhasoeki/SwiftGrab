@@ -25,7 +25,11 @@ internal object DownloadErrorSanitizer {
             ?: return "Download failed"
 
         val cleaned = errorLine.replace(ERROR_PREFIX_REGEX, "").trim()
-        val candidate = cleaned.ifBlank { raw }
+        val candidate = cleaned.ifBlank {
+            lines.filterNot { it.replace(ERROR_PREFIX_REGEX, "").isBlank() }
+                .lastOrNull()
+                ?: "Download failed"
+        }
         return if (candidate.length > MAX_ERROR_MESSAGE_LENGTH) {
             candidate.take(MAX_ERROR_MESSAGE_LENGTH - 1).trimEnd() + "…"
         } else {

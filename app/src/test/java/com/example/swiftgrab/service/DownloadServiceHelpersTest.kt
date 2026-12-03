@@ -41,6 +41,17 @@ class DownloadServiceHelpersTest {
             "Download failed",
             DownloadErrorSanitizer.sanitize(RuntimeException("[debug] internal traceback line only"))
         )
+        assertEquals(
+            "Download failed",
+            DownloadErrorSanitizer.sanitize(RuntimeException("[debug] internal details\nERROR:"))
+        )
+    }
+
+    @Test
+    fun `DownloadNotificationManager keeps distinct notification IDs for close task UUID hashes`() {
+        val pausedA = DownloadNotificationManager.pausedNotificationId("00000000-0000-4000-8000-000000004301")
+        val pausedB = DownloadNotificationManager.pausedNotificationId("00000000-0000-4000-8000-0000000eaa6a")
+        assertNotEquals(pausedA, pausedB)
     }
 
     @Test

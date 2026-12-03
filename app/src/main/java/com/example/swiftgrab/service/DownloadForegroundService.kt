@@ -344,9 +344,9 @@ class DownloadForegroundService : Service() {
                         activeJobs.remove(taskId, job)
                     }
 
-                    repository.updateStatus(taskId, DownloadStatus.PAUSED)
+                    val pausedByCommand = repository.pauseIfActive(taskId)
                     val task = repository.getTask(taskId)
-                    if (task != null && !isDestroying) {
+                    if (task != null && (pausedByCommand || task.status == DownloadStatus.PAUSED) && !isDestroying) {
                         notifications.updatePausedNotification(taskId, task.title, task.progress)
                     }
                 }
@@ -459,24 +459,25 @@ class DownloadForegroundService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         super.onTimeout(startId, fgsType)
         Log.w(TAG, "Foreground service dataSync timeout reached; stopping immediately and pausing tasks safely.")
-        isDestroying = true
+        val (activeSnapshot, metadataSnapshot) = synchronized(jobLock) {
+            isDestroying = true
+            val jobsSnap = activeJobs.entries.toList()
+            activeJobs.clear()
+            val metaSnap = activeMetadataJobs.entries.toList()
+            activeMetadataJobs.clear()
+            releaseWakeLockLocked()
+            jobsSnap to metaSnap
+        }
         queueCollectorJob?.cancel()
 
-        val activeSnapshot = activeJobs.entries.toList()
         val activeIds = activeSnapshot.map { it.key }
         val activeJobList = activeSnapshot.map { it.value }
         activeIds.forEach { pausedTaskIds.add(it) }
         activeJobList.forEach { it.cancel() }
-        activeJobs.clear()
 
-        val metadataIds = activeMetadataJobs.keys.toList()
-        activeMetadataJobs.values.forEach { it.cancel() }
-        activeMetadataJobs.clear()
+        val metadataIds = metadataSnapshot.map { it.key }
+        metadataSnapshot.forEach { it.value.cancel() }
         notifications.clearActiveTasks()
-
-        synchronized(jobLock) {
-            releaseWakeLockLocked()
-        }
 
         val app = application as? SwiftGrabApp
         if (activeIds.isNotEmpty()) {
@@ -501,22 +502,32 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        isDestroying = true
-        synchronized(jobLock) {
+        val (orphanedSnapshot, metadataSnapshot) = synchronized(jobLock) {
+            isDestroying = true
             releaseWakeLockLocked()
+            val orphaned = activeJobs.entries
+                .filterNot { canceledTaskIds.contains(it.key) }
+                .toList()
+            activeJobs.clear()
+            val meta = activeMetadataJobs.entries.toList()
+            activeMetadataJobs.clear()
+            orphaned to meta
         }
-        val orphanedIds = activeJobs.keys.filterNot { canceledTaskIds.contains(it) }
-        val metadataIds = activeMetadataJobs.keys.toList()
+        val orphanedIds = orphanedSnapshot.map { it.key }
+        val orphanedJobs = orphanedSnapshot.map { it.value }
+        val metadataIds = metadataSnapshot.map { it.key }
         queueCollectorJob?.cancel()
-        activeMetadataJobs.values.forEach { it.cancel() }
-        activeMetadataJobs.clear()
+        metadataSnapshot.forEach { it.value.cancel() }
         notifications.clearActiveTasks()
         isForegroundRunning.set(false)
-        serviceScope.cancel()
         val app = application as? SwiftGrabApp
         if (orphanedIds.isNotEmpty()) {
-            app?.pauseInterruptedDownloadsAsync(orphanedIds)
+            app?.pauseInterruptedDownloadsAsync(
+                taskIds = orphanedIds,
+                interruptedJobs = orphanedJobs
+            )
         }
+        serviceScope.cancel()
         metadataIds.forEach { taskId ->
             app?.destroyProcessAsync(metadataProcessId(taskId))
         }

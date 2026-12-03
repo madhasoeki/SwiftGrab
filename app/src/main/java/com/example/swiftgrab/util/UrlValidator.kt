@@ -354,7 +354,9 @@ object UrlValidator {
             if (rightGroupsRaw.isNotEmpty()) {
                 rightGroups = rightGroupsRaw.dropLast(1)
             } else {
-                // e.g. 0:0:0:0:0:ffff:127.0.0.1 without ::
+                // Embedded IPv4 before :: (e.g. 2001:4860:0:0:0:0:8.8.8.8::) is invalid;
+                // it is only valid at the very end when :: is absent.
+                if (doubleColonIndex >= 0) return null
                 val trimmedLeft = leftGroups.dropLast(1)
                 if (trimmedLeft.size != 6) return null
                 val out = ByteArray(16)
@@ -409,6 +411,7 @@ object UrlValidator {
 
     private fun parseHextet(group: String): Int? {
         if (group.isEmpty() || group.length > 4) return null
+        if (!group.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) return null
         return group.toIntOrNull(16)?.takeIf { it in 0..0xFFFF }
     }
 

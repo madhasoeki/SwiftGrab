@@ -62,4 +62,16 @@ class FileSharingHelperTest {
         assertEquals("audio/opus", FileSharingHelper.resolveFallbackMimeType("opus"))
         assertEquals("*/*", FileSharingHelper.resolveFallbackMimeType("unknownbin"))
     }
+
+    @Test
+    fun `resolveShareableUri handles very long source filenames safely under 255-byte limit`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val longName = "a".repeat(230) + ".mp4"
+        val longFile = tempFolder.newFile(longName).apply { writeText("video-bytes") }
+
+        val uri = FileSharingHelper.resolveShareableUri(app, longFile)
+        if (uri != null) {
+            assertTrue(uri.lastPathSegment.orEmpty().length <= 255)
+        }
+    }
 }

@@ -97,6 +97,30 @@ interface DownloadDao {
     @Query(
         """
         UPDATE download_tasks
+        SET status = :pausedStatus,
+            progress = CASE WHEN :progress IS NOT NULL AND :progress >= 0 THEN :progress ELSE progress END,
+            downloadedBytes = CASE WHEN :downloadedBytes IS NOT NULL AND :downloadedBytes >= 0 THEN :downloadedBytes ELSE downloadedBytes END,
+            totalBytes = CASE WHEN :totalBytes IS NOT NULL AND :totalBytes >= 0 THEN :totalBytes ELSE totalBytes END,
+            speed = '',
+            eta = '',
+            updatedAt = :updatedAt
+        WHERE id = :id AND status IN (:queuedStatus, :downloadingStatus)
+        """
+    )
+    suspend fun pauseIfActive(
+        id: String,
+        progress: Float? = null,
+        downloadedBytes: Long? = null,
+        totalBytes: Long? = null,
+        queuedStatus: DownloadStatus = DownloadStatus.QUEUED,
+        downloadingStatus: DownloadStatus = DownloadStatus.DOWNLOADING,
+        pausedStatus: DownloadStatus = DownloadStatus.PAUSED,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
         SET status = :status,
             errorMessage = :errorMessage,
             updatedAt = :updatedAt

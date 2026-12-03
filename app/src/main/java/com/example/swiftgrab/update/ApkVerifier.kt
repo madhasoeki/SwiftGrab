@@ -116,21 +116,24 @@ internal object ApkVerifier {
         }.toSet()
     }
 
-    fun resolveValidatedAssetUrl(
+    fun openValidatedHttpConnection(
         initialUrl: String,
-        allowedHosts: Set<String> = GitHubReleaseParser.ALLOWED_ASSET_HOSTS
-    ): Result<String> {
+        method: String = "GET",
+        allowedHosts: Set<String> = GitHubReleaseParser.ALLOWED_ASSET_HOSTS,
+        readTimeoutMs: Int = READ_TIMEOUT_MS
+    ): Result<HttpURLConnection> {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!GitHubReleaseParser.isAllowedGitHubHttpsUrl(currentUrl, allowedHosts)) {
                 return Result.failure(SecurityException("Host tujuan pembaruan tidak dipercaya."))
             }
             var connection: HttpURLConnection? = null
+            var handoffToCaller = false
             try {
                 connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "HEAD"
+                    requestMethod = method
                     connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
+                    readTimeout = readTimeoutMs
                     instanceFollowRedirects = false
                     setRequestProperty(
                         "User-Agent",
@@ -144,18 +147,37 @@ internal object ApkVerifier {
                     currentUrl = URI(currentUrl).resolve(location).toString()
                     continue
                 }
-                return if (code in 200..299 || code == HttpURLConnection.HTTP_BAD_METHOD) {
-                    Result.success(currentUrl)
-                } else {
-                    Result.failure(IOException("Gagal mengakses berkas pembaruan (HTTP $code)."))
+                if (code in 200..299 || (method == "HEAD" && code == HttpURLConnection.HTTP_BAD_METHOD)) {
+                    handoffToCaller = true
+                    return Result.success(connection)
                 }
+                return Result.failure(IOException("Gagal mengakses berkas pembaruan (HTTP $code)."))
             } catch (e: Exception) {
                 return Result.failure(e)
             } finally {
-                connection?.disconnect()
+                if (!handoffToCaller) {
+                    connection?.disconnect()
+                }
             }
         }
         return Result.failure(SecurityException("Terlalu banyak pengalihan saat memverifikasi URL pembaruan."))
+    }
+
+    fun resolveValidatedAssetUrl(
+        initialUrl: String,
+        allowedHosts: Set<String> = GitHubReleaseParser.ALLOWED_ASSET_HOSTS
+    ): Result<String> {
+        val connResult = openValidatedHttpConnection(
+            initialUrl = initialUrl,
+            method = "HEAD",
+            allowedHosts = allowedHosts
+        )
+        val conn = connResult.getOrElse { return Result.failure(it) }
+        return try {
+            Result.success(conn.url.toString())
+        } finally {
+            conn.disconnect()
+        }
     }
 
     fun lookupChecksum(checksumsUrl: String?, assetFileName: String?): ChecksumLookupResult {
@@ -171,40 +193,20 @@ internal object ApkVerifier {
     }
 
     fun fetchExpectedSha256(checksumsUrl: String, assetFileName: String): String? {
-        var currentUrl = checksumsUrl
-        for (hop in 0..MAX_REDIRECTS) {
-            if (!GitHubReleaseParser.isAllowedGitHubHttpsUrl(currentUrl, GitHubReleaseParser.ALLOWED_ASSET_HOSTS)) {
-                return null
-            }
-            var connection: HttpURLConnection? = null
-            try {
-                connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    setRequestProperty(
-                        "User-Agent",
-                        "SwiftGrab/${SemVerComparator.normalizeVersion(BuildConfig.VERSION_NAME)}"
-                    )
-                }
-                val code = connection.responseCode
-                if (code in 300..399) {
-                    val location = connection.getHeaderField("Location")?.trim() ?: return null
-                    currentUrl = URI(currentUrl).resolve(location).toString()
-                    continue
-                }
-                if (code != HttpURLConnection.HTTP_OK) return null
-                val body = connection.inputStream.use { readTextBounded(it, MAX_CHECKSUMS_RESPONSE_BYTES) }
-                return GitHubReleaseParser.parseChecksumForAsset(body, assetFileName)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to fetch checksums.txt: ${e.message}")
-                return null
-            } finally {
-                connection?.disconnect()
-            }
+        val conn = openValidatedHttpConnection(
+            initialUrl = checksumsUrl,
+            method = "GET",
+            allowedHosts = GitHubReleaseParser.ALLOWED_ASSET_HOSTS
+        ).getOrNull() ?: return null
+        return try {
+            val body = conn.inputStream.use { readTextBounded(it, MAX_CHECKSUMS_RESPONSE_BYTES) }
+            GitHubReleaseParser.parseChecksumForAsset(body, assetFileName)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch checksums.txt: ${e.message}")
+            null
+        } finally {
+            conn.disconnect()
         }
-        return null
     }
 
     fun computeSha256(input: InputStream): String {

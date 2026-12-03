@@ -78,11 +78,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.swiftgrab.R
+import com.example.swiftgrab.SwiftGrabApp
 import com.example.swiftgrab.data.cookies.CookieStorageManager
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -110,10 +109,11 @@ fun XLoginDialog(
 
     val handleDismiss = {
         if (!isAlreadyLoggedIn) {
+            val appScope = (context.applicationContext as? SwiftGrabApp)?.appScope
             runCatching {
                 val cm = CookieManager.getInstance()
                 cm.removeAllCookies {
-                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    appScope?.launch {
                         runCatching { cm.flush() }
                     }
                 }

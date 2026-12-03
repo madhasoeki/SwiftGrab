@@ -40,7 +40,7 @@ class SwiftGrabApp : Application() {
     private var engineInitFailed = false
     private val startupReconciliationDeferred = CompletableDeferred<Unit>()
     private val pendingDestroyCleanupJob = AtomicReference<Job?>(null)
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -97,9 +97,7 @@ class SwiftGrabApp : Application() {
         val previousJob = pendingDestroyCleanupJob.get()
         val job = appScope.launch {
             previousJob?.join()
-            interruptedJobs.forEach { interruptedJob ->
-                runCatching { interruptedJob.join() }
-            }
+            // Hentikan proses native (yt-dlp/aria2c) terlebih dahulu agar job blocking di IO segera keluar
             for (taskId in taskIds) {
                 try {
                     YoutubeDL.getInstance().destroyProcessById(taskId)
@@ -108,6 +106,12 @@ class SwiftGrabApp : Application() {
                 } catch (t: Throwable) {
                     Log.w(TAG, "Failed to destroy process on service destroy for $taskId", t)
                 }
+            }
+            // Tunggu job selesai agar status write worker lama tuntas sebelum rekonsiliasi
+            interruptedJobs.forEach { interruptedJob ->
+                interruptedJob.join()
+            }
+            for (taskId in taskIds) {
                 try {
                     repository.reconcileInterruptedDownload(taskId)
                     onTaskReconciled?.invoke(taskId)

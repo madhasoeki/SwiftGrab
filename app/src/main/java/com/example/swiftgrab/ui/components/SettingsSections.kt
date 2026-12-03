@@ -439,8 +439,9 @@ internal fun YtDlpUpdateCard(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
+            val resolvedVersion = ytDlpVersion.ifBlank { stringResource(R.string.ytdlp_version_unknown) }
             Text(
-                text = stringResource(R.string.settings_ytdlp_version, ytDlpVersion),
+                text = stringResource(R.string.settings_ytdlp_version, resolvedVersion),
                 style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -655,9 +656,7 @@ internal fun SectionHeader(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics { heading() }
+        modifier = modifier.fillMaxWidth()
     ) {
         Icon(
             imageVector = icon,
@@ -669,7 +668,8 @@ internal fun SectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() }
         )
     }
 }

@@ -124,6 +124,10 @@ class UserPreferences(context: Context) : DownloadPreferences {
                     StorageHelper.releasePersistablePermission(appContext, previousUri)
                 }
             } else {
+                prefs.edit {
+                    if (previousUri == null) remove(KEY_CUSTOM_DOWNLOAD_URI)
+                    else putString(KEY_CUSTOM_DOWNLOAD_URI, previousUri)
+                }
                 _settings.value = readSettings()
             }
             committed
@@ -132,6 +136,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
 
     override fun setCustomDownloadLocation(path: String?, uri: String?): Boolean {
         return synchronized(StorageHelper.folderGrantLock) {
+            val previousPath = getCustomDownloadPath()
             val previousUri = getCustomDownloadUri()
             val cleanPath = path?.takeIf { it.isNotBlank() }
             val cleanUri = uri?.takeIf { it.isNotBlank() }
@@ -154,6 +159,12 @@ class UserPreferences(context: Context) : DownloadPreferences {
                     StorageHelper.releasePersistablePermission(appContext, previousUri)
                 }
             } else {
+                prefs.edit {
+                    if (previousPath == null) remove(KEY_CUSTOM_DOWNLOAD_PATH)
+                    else putString(KEY_CUSTOM_DOWNLOAD_PATH, previousPath)
+                    if (previousUri == null) remove(KEY_CUSTOM_DOWNLOAD_URI)
+                    else putString(KEY_CUSTOM_DOWNLOAD_URI, previousUri)
+                }
                 _settings.value = readSettings()
             }
             ok
@@ -162,6 +173,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
 
     override fun clearCustomDownloadDir(): Boolean {
         return synchronized(StorageHelper.folderGrantLock) {
+            val previousPath = getCustomDownloadPath()
             val previousUri = getCustomDownloadUri()
             val editor = prefs.edit()
             editor.remove(KEY_CUSTOM_DOWNLOAD_PATH)
@@ -178,15 +190,35 @@ class UserPreferences(context: Context) : DownloadPreferences {
                     StorageHelper.releasePersistablePermission(appContext, previousUri)
                 }
             } else {
+                prefs.edit {
+                    if (previousPath == null) remove(KEY_CUSTOM_DOWNLOAD_PATH)
+                    else putString(KEY_CUSTOM_DOWNLOAD_PATH, previousPath)
+                    if (previousUri == null) remove(KEY_CUSTOM_DOWNLOAD_URI)
+                    else putString(KEY_CUSTOM_DOWNLOAD_URI, previousUri)
+                }
                 _settings.value = readSettings()
             }
             ok
         }
     }
 
+    internal data class ActiveApkDownloadRecord(
+        val downloadId: Long,
+        val releaseTag: String,
+        val checksumsUrl: String?,
+        val apkFileName: String?,
+        val apkDownloadUrl: String?
+    )
+
     @android.annotation.SuppressLint("UseKtx")
     override fun saveActiveApkDownload(downloadId: Long, releaseTag: String): Boolean {
-        return saveActiveApkDownload(downloadId, releaseTag, checksumsUrl = null, apkFileName = null)
+        return saveActiveApkDownload(
+            downloadId = downloadId,
+            releaseTag = releaseTag,
+            checksumsUrl = null,
+            apkFileName = null,
+            apkDownloadUrl = null
+        )
     }
 
     @android.annotation.SuppressLint("UseKtx")
@@ -194,10 +226,29 @@ class UserPreferences(context: Context) : DownloadPreferences {
         downloadId: Long,
         releaseTag: String,
         checksumsUrl: String?,
-        apkFileName: String?
+        apkFileName: String?,
+        apkDownloadUrl: String? = null
     ): Boolean {
-        if (downloadId <= 0L || releaseTag.isBlank()) return false
+        return replaceActiveApkDownload(
+            downloadId = downloadId,
+            releaseTag = releaseTag,
+            checksumsUrl = checksumsUrl,
+            apkFileName = apkFileName,
+            apkDownloadUrl = apkDownloadUrl
+        ).first
+    }
+
+    @android.annotation.SuppressLint("UseKtx")
+    internal fun replaceActiveApkDownload(
+        downloadId: Long,
+        releaseTag: String,
+        checksumsUrl: String?,
+        apkFileName: String?,
+        apkDownloadUrl: String? = null
+    ): Pair<Boolean, Long?> {
+        if (downloadId <= 0L || releaseTag.isBlank()) return false to null
         return synchronized(apkMetaLock) {
+            val previousRecord = getActiveApkDownloadRecordLocked()
             val editor = prefs.edit()
             editor.putLong(KEY_ACTIVE_APK_DOWNLOAD_ID, downloadId)
             editor.putString(KEY_ACTIVE_APK_RELEASE_TAG, releaseTag)
@@ -205,22 +256,69 @@ class UserPreferences(context: Context) : DownloadPreferences {
             else editor.putString(KEY_ACTIVE_APK_CHECKSUMS_URL, checksumsUrl)
             if (apkFileName.isNullOrBlank()) editor.remove(KEY_ACTIVE_APK_FILE_NAME)
             else editor.putString(KEY_ACTIVE_APK_FILE_NAME, apkFileName)
-            editor.commit()
+            if (apkDownloadUrl.isNullOrBlank()) editor.remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
+            else editor.putString(KEY_ACTIVE_APK_DOWNLOAD_URL, apkDownloadUrl)
+            val committed = editor.commit()
+            if (!committed) {
+                restoreActiveApkDownloadLocked(previousRecord)
+                false to null
+            } else {
+                true to previousRecord?.downloadId
+            }
         }
     }
 
     override fun getActiveApkDownload(): Pair<Long, String>? {
         return synchronized(apkMetaLock) {
-            val id = prefs.getLong(KEY_ACTIVE_APK_DOWNLOAD_ID, -1L)
-            val tag = prefs.getString(KEY_ACTIVE_APK_RELEASE_TAG, null)
-            if (id > 0L && !tag.isNullOrBlank()) id to tag else null
+            val record = getActiveApkDownloadRecordLocked() ?: return@synchronized null
+            record.downloadId to record.releaseTag
         }
     }
 
     fun getActiveApkVerificationMeta(): Pair<String?, String?> {
         return synchronized(apkMetaLock) {
-            prefs.getString(KEY_ACTIVE_APK_CHECKSUMS_URL, null) to
-                prefs.getString(KEY_ACTIVE_APK_FILE_NAME, null)
+            val record = getActiveApkDownloadRecordLocked()
+            record?.checksumsUrl to record?.apkFileName
+        }
+    }
+
+    internal fun getActiveApkDownloadRecord(): ActiveApkDownloadRecord? {
+        return synchronized(apkMetaLock) {
+            getActiveApkDownloadRecordLocked()
+        }
+    }
+
+    private fun getActiveApkDownloadRecordLocked(): ActiveApkDownloadRecord? {
+        val id = prefs.getLong(KEY_ACTIVE_APK_DOWNLOAD_ID, -1L)
+        val tag = prefs.getString(KEY_ACTIVE_APK_RELEASE_TAG, null)
+        if (id <= 0L || tag.isNullOrBlank()) return null
+        return ActiveApkDownloadRecord(
+            downloadId = id,
+            releaseTag = tag,
+            checksumsUrl = prefs.getString(KEY_ACTIVE_APK_CHECKSUMS_URL, null),
+            apkFileName = prefs.getString(KEY_ACTIVE_APK_FILE_NAME, null),
+            apkDownloadUrl = prefs.getString(KEY_ACTIVE_APK_DOWNLOAD_URL, null)
+        )
+    }
+
+    private fun restoreActiveApkDownloadLocked(previous: ActiveApkDownloadRecord?) {
+        prefs.edit {
+            if (previous == null) {
+                remove(KEY_ACTIVE_APK_DOWNLOAD_ID)
+                remove(KEY_ACTIVE_APK_RELEASE_TAG)
+                remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
+                remove(KEY_ACTIVE_APK_FILE_NAME)
+                remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
+            } else {
+                putLong(KEY_ACTIVE_APK_DOWNLOAD_ID, previous.downloadId)
+                putString(KEY_ACTIVE_APK_RELEASE_TAG, previous.releaseTag)
+                if (previous.checksumsUrl.isNullOrBlank()) remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
+                else putString(KEY_ACTIVE_APK_CHECKSUMS_URL, previous.checksumsUrl)
+                if (previous.apkFileName.isNullOrBlank()) remove(KEY_ACTIVE_APK_FILE_NAME)
+                else putString(KEY_ACTIVE_APK_FILE_NAME, previous.apkFileName)
+                if (previous.apkDownloadUrl.isNullOrBlank()) remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
+                else putString(KEY_ACTIVE_APK_DOWNLOAD_URL, previous.apkDownloadUrl)
+            }
         }
     }
 
@@ -231,6 +329,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
                 remove(KEY_ACTIVE_APK_RELEASE_TAG)
                 remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
                 remove(KEY_ACTIVE_APK_FILE_NAME)
+                remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
             }
         }
     }
@@ -269,6 +368,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
         private const val KEY_ACTIVE_APK_RELEASE_TAG = "active_apk_release_tag"
         private const val KEY_ACTIVE_APK_CHECKSUMS_URL = "active_apk_checksums_url"
         private const val KEY_ACTIVE_APK_FILE_NAME = "active_apk_file_name"
+        private const val KEY_ACTIVE_APK_DOWNLOAD_URL = "active_apk_download_url"
 
         private val SETTINGS_KEYS = setOf(
             KEY_INSTANT_SHARE_MODE,

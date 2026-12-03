@@ -60,9 +60,9 @@ internal class AndroidDownloadEngineGateway(
 
     override fun getYtDlpVersion(): String {
         return try {
-            YoutubeDL.getInstance().versionName(app) ?: "Siap"
+            YoutubeDL.getInstance().versionName(app).orEmpty()
         } catch (_: Throwable) {
-            "Siap"
+            ""
         }
     }
 

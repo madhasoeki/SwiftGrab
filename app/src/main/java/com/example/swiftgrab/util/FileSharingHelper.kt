@@ -310,8 +310,13 @@ object FileSharingHelper {
             .digest(key.toByteArray(Charsets.UTF_8))
             .take(6)
             .joinToString("") { "%02x".format(it) }
-        val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return "${digest}_$safeName"
+        val ext = file.extension.replace(Regex("[^A-Za-z0-9]"), "").take(16)
+        val rawStem = if (ext.isNotEmpty()) file.nameWithoutExtension else file.name
+        val safeStem = rawStem.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .take(100)
+            .ifBlank { "media" }
+        val extSuffix = if (ext.isNotEmpty()) ".$ext" else ""
+        return "${digest}_$safeStem$extSuffix"
     }
 
     private fun getMimeType(file: File): String {

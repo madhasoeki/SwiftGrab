@@ -366,13 +366,13 @@ internal class DownloadNotificationManager(
         private const val NOTIFICATION_BRAND_COLOR = 0xFFF04A24.toInt()
 
         fun pausedNotificationId(taskId: String): Int =
-            200_000 + (taskId.hashCode() and 0x00FF_FFFF)
+            0x1000_0000 or (taskId.hashCode() and 0x0FFF_FFFF)
 
         fun terminalNotificationId(taskId: String): Int =
-            20_000_000 + (taskId.hashCode() and 0x00FF_FFFF)
+            0x2000_0000 or (taskId.hashCode() and 0x0FFF_FFFF)
 
         fun activeTaskNotificationId(taskId: String): Int =
-            300_000_000 + (taskId.hashCode() and 0x00FF_FFFF)
+            0x3000_0000 or (taskId.hashCode() and 0x0FFF_FFFF)
 
         internal fun buildActionRequestCode(taskId: String, action: String): Int {
             return (taskId.hashCode() * 31) + action.hashCode()
