@@ -36,6 +36,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENAI_KEY: ${{ secrets.PR_AGENT_KEY }}
           OPENAI__API_BASE: ${{ secrets.PR_AGENT_BASE_URL }}
+          CONFIG__MODEL: ${{ secrets.PR_AGENT_MODEL || vars.PR_AGENT_MODEL }}
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "true"
           github_action_config.auto_improve: "false"

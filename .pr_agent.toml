@@ -1,5 +1,4 @@
 [config]
-model = "ag/gemini-4-argon-high"
 fallback_models = []
 custom_model_max_tokens = 1000000
 max_model_tokens = 250000
