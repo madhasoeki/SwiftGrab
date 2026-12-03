@@ -226,43 +226,54 @@ object FileSharingHelper {
         return try {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (_: IllegalArgumentException) {
-            if (!isSafeToCopyToShareCache(context, file)) {
-                Log.w(TAG, "Blocked copying restricted path to shared_media cache")
-                return null
-            }
+            val cacheCopy = prepareShareCacheCopy(context, file) ?: return null
             try {
-                val shareCacheDir = File(context.cacheDir, SHARED_MEDIA_DIR).apply {
-                    if (!exists()) {
-                        mkdirs()
-                    } else {
-                        pruneExpiredCacheFiles(this)
-                    }
-                }
-                val cacheFileName = buildStableCacheFileName(file)
-                val cacheCopy = File(shareCacheDir, cacheFileName)
-                if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
-                    val tempCopy = File(shareCacheDir, "$cacheFileName.${UUID.randomUUID()}.tmp")
-                    try {
-                        FileInputStream(file).use { input ->
-                            FileOutputStream(tempCopy).use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                        if (!tempCopy.renameTo(cacheCopy)) {
-                            if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
-                                tempCopy.copyTo(cacheCopy, overwrite = true)
-                            }
-                        }
-                    } finally {
-                        runCatching { tempCopy.delete() }
-                    }
-                }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheCopy)
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to prepare shared_media cache copy: ${e.message}")
+                Log.w(TAG, "Failed to expose shared_media cache copy via FileProvider: ${e.message}")
                 null
             }
         } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun prepareShareCacheCopy(context: Context, file: File): File? {
+        if (!file.exists() || !file.isFile) return null
+        if (!isSafeToCopyToShareCache(context, file)) {
+            Log.w(TAG, "Blocked copying restricted path to shared_media cache")
+            return null
+        }
+        return try {
+            val shareCacheDir = File(context.cacheDir, SHARED_MEDIA_DIR).apply {
+                if (!exists()) {
+                    mkdirs()
+                } else {
+                    pruneExpiredCacheFiles(this)
+                }
+            }
+            val cacheFileName = buildStableCacheFileName(file)
+            val cacheCopy = File(shareCacheDir, cacheFileName)
+            if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
+                val tempCopy = File(shareCacheDir, "$cacheFileName.${UUID.randomUUID()}.tmp")
+                try {
+                    FileInputStream(file).use { input ->
+                        FileOutputStream(tempCopy).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (!tempCopy.renameTo(cacheCopy)) {
+                        if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
+                            tempCopy.copyTo(cacheCopy, overwrite = true)
+                        }
+                    }
+                } finally {
+                    runCatching { tempCopy.delete() }
+                }
+            }
+            cacheCopy
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to prepare shared_media cache copy: ${e.message}")
             null
         }
     }

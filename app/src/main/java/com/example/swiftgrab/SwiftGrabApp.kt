@@ -40,7 +40,7 @@ class SwiftGrabApp : Application() {
     private var engineInitFailed = false
     private val startupReconciliationDeferred = CompletableDeferred<Unit>()
     private val pendingDestroyCleanupJob = AtomicReference<Job?>(null)
-    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -85,6 +85,12 @@ class SwiftGrabApp : Application() {
             } catch (t: Throwable) {
                 Log.d(TAG, "destroyProcessAsync ignored for $processId: ${t.message}")
             }
+        }
+    }
+
+    internal fun flushWebViewCookiesAsync(): Job {
+        return appScope.launch {
+            runCatching { android.webkit.CookieManager.getInstance().flush() }
         }
     }
 

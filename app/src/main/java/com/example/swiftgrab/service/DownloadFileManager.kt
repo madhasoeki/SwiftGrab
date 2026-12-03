@@ -27,7 +27,8 @@ data class FinalizedDownload(
     val outputPath: String,
     val fileSize: Long,
     val file: File? = null,
-    val displayName: String = ""
+    val displayName: String = "",
+    val scanPath: String? = file?.absolutePath
 )
 
 object DownloadFileManager {
@@ -464,7 +465,8 @@ object DownloadFileManager {
             outputPath = docUri.toString(),
             fileSize = fallbackSize,
             file = null,
-            displayName = displayName
+            displayName = displayName,
+            scanPath = resolvedPath?.takeIf { File(it).exists() }
         )
     }
 

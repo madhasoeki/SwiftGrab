@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -64,14 +66,25 @@ class FileSharingHelperTest {
     }
 
     @Test
-    fun `resolveShareableUri handles very long source filenames safely under 255-byte limit`() {
+    fun `prepareShareCacheCopy handles very long source filenames safely under 255-byte limit`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val longName = "a".repeat(230) + ".mp4"
         val longFile = tempFolder.newFile(longName).apply { writeText("video-bytes") }
 
-        val uri = FileSharingHelper.resolveShareableUri(app, longFile)
-        if (uri != null) {
-            assertTrue(uri.lastPathSegment.orEmpty().length <= 255)
+        val copy = FileSharingHelper.prepareShareCacheCopy(app, longFile)
+        assertNotNull("Expected share-cache copy for long filename", copy)
+        assertTrue(copy!!.exists())
+        assertEquals("video-bytes", copy.readText())
+        assertTrue(copy.name.endsWith(".mp4"))
+        assertTrue(
+            "Filename plus temp UUID suffix must stay <= 255 bytes",
+            copy.name.toByteArray(Charsets.UTF_8).size + 41 <= 255
+        )
+
+        val restricted = File(app.filesDir, "secret.txt").apply {
+            parentFile?.mkdirs()
+            writeText("secret")
         }
+        assertNull(FileSharingHelper.prepareShareCacheCopy(app, restricted))
     }
 }

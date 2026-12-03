@@ -129,7 +129,7 @@ internal class DownloadTaskExecutor(
                     maybeExtractFallbackTitle(taskScope, taskId, task.formatLabel, line, execState)
 
                     if (throttler.shouldUpdate()) {
-                        if (pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId)) {
+                        if (isDestroying() || pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId)) {
                             return@execute
                         }
                         repository.updateLiveProgress(
@@ -140,7 +140,7 @@ internal class DownloadTaskExecutor(
                             speed = execState.speed,
                             eta = execState.eta
                         )
-                        if (pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId)) {
+                        if (isDestroying() || pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId)) {
                             return@execute
                         }
                         notifications.updateActiveProgress(
@@ -210,10 +210,11 @@ internal class DownloadTaskExecutor(
 
             // Pemindaian MediaScannerConnection dipanggil satu kali di sini setelah persistensi berhasil
             // sehingga video/audio langsung muncul di Galeri HP tanpa mengindeks berkas hasil rollback.
-            if (completedFile != null && completedFile.exists()) {
-                DownloadFileManager.scanMediaFile(app, completedFile)
-            } else if (finalPath.startsWith("/") && File(finalPath).exists()) {
-                DownloadFileManager.scanMediaPath(app, finalPath)
+            val scanTargetPath = completedFile?.takeIf { it.exists() }?.absolutePath
+                ?: completed.scanPath?.takeIf { it.startsWith("/") && File(it).exists() }
+                ?: finalPath.takeIf { it.startsWith("/") && File(it).exists() }
+            if (scanTargetPath != null) {
+                DownloadFileManager.scanMediaPath(app, scanTargetPath)
             }
 
             notifications.cancelPausedNotification(taskId)

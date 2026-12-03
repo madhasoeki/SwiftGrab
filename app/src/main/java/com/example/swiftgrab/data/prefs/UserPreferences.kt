@@ -47,7 +47,6 @@ class UserPreferences(context: Context) : DownloadPreferences {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val apkMetaLock = Any()
 
     private val _settings = MutableStateFlow(readSettings())
     override val settings: StateFlow<SwiftGrabSettings> = _settings.asStateFlow()
@@ -207,7 +206,8 @@ class UserPreferences(context: Context) : DownloadPreferences {
         val releaseTag: String,
         val checksumsUrl: String?,
         val apkFileName: String?,
-        val apkDownloadUrl: String?
+        val apkDownloadUrl: String? = null,
+        val expectedSizeBytes: Long = 0L
     )
 
     @android.annotation.SuppressLint("UseKtx")
@@ -217,7 +217,8 @@ class UserPreferences(context: Context) : DownloadPreferences {
             releaseTag = releaseTag,
             checksumsUrl = null,
             apkFileName = null,
-            apkDownloadUrl = null
+            apkDownloadUrl = null,
+            expectedSizeBytes = 0L
         )
     }
 
@@ -227,14 +228,16 @@ class UserPreferences(context: Context) : DownloadPreferences {
         releaseTag: String,
         checksumsUrl: String?,
         apkFileName: String?,
-        apkDownloadUrl: String? = null
+        apkDownloadUrl: String? = null,
+        expectedSizeBytes: Long = 0L
     ): Boolean {
         return replaceActiveApkDownload(
             downloadId = downloadId,
             releaseTag = releaseTag,
             checksumsUrl = checksumsUrl,
             apkFileName = apkFileName,
-            apkDownloadUrl = apkDownloadUrl
+            apkDownloadUrl = apkDownloadUrl,
+            expectedSizeBytes = expectedSizeBytes
         ).first
     }
 
@@ -244,10 +247,15 @@ class UserPreferences(context: Context) : DownloadPreferences {
         releaseTag: String,
         checksumsUrl: String?,
         apkFileName: String?,
-        apkDownloadUrl: String? = null
+        apkDownloadUrl: String? = null,
+        expectedSizeBytes: Long = 0L,
+        isStillCurrent: () -> Boolean = { true }
     ): Pair<Boolean, Long?> {
         if (downloadId <= 0L || releaseTag.isBlank()) return false to null
         return synchronized(apkMetaLock) {
+            if (!isStillCurrent()) {
+                return@synchronized false to null
+            }
             val previousRecord = getActiveApkDownloadRecordLocked()
             val editor = prefs.edit()
             editor.putLong(KEY_ACTIVE_APK_DOWNLOAD_ID, downloadId)
@@ -258,6 +266,8 @@ class UserPreferences(context: Context) : DownloadPreferences {
             else editor.putString(KEY_ACTIVE_APK_FILE_NAME, apkFileName)
             if (apkDownloadUrl.isNullOrBlank()) editor.remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
             else editor.putString(KEY_ACTIVE_APK_DOWNLOAD_URL, apkDownloadUrl)
+            if (expectedSizeBytes > 0L) editor.putLong(KEY_ACTIVE_APK_EXPECTED_SIZE, expectedSizeBytes)
+            else editor.remove(KEY_ACTIVE_APK_EXPECTED_SIZE)
             val committed = editor.commit()
             if (!committed) {
                 restoreActiveApkDownloadLocked(previousRecord)
@@ -297,7 +307,8 @@ class UserPreferences(context: Context) : DownloadPreferences {
             releaseTag = tag,
             checksumsUrl = prefs.getString(KEY_ACTIVE_APK_CHECKSUMS_URL, null),
             apkFileName = prefs.getString(KEY_ACTIVE_APK_FILE_NAME, null),
-            apkDownloadUrl = prefs.getString(KEY_ACTIVE_APK_DOWNLOAD_URL, null)
+            apkDownloadUrl = prefs.getString(KEY_ACTIVE_APK_DOWNLOAD_URL, null),
+            expectedSizeBytes = prefs.getLong(KEY_ACTIVE_APK_EXPECTED_SIZE, 0L)
         )
     }
 
@@ -309,6 +320,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
                 remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
                 remove(KEY_ACTIVE_APK_FILE_NAME)
                 remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
+                remove(KEY_ACTIVE_APK_EXPECTED_SIZE)
             } else {
                 putLong(KEY_ACTIVE_APK_DOWNLOAD_ID, previous.downloadId)
                 putString(KEY_ACTIVE_APK_RELEASE_TAG, previous.releaseTag)
@@ -318,6 +330,8 @@ class UserPreferences(context: Context) : DownloadPreferences {
                 else putString(KEY_ACTIVE_APK_FILE_NAME, previous.apkFileName)
                 if (previous.apkDownloadUrl.isNullOrBlank()) remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
                 else putString(KEY_ACTIVE_APK_DOWNLOAD_URL, previous.apkDownloadUrl)
+                if (previous.expectedSizeBytes > 0L) putLong(KEY_ACTIVE_APK_EXPECTED_SIZE, previous.expectedSizeBytes)
+                else remove(KEY_ACTIVE_APK_EXPECTED_SIZE)
             }
         }
     }
@@ -330,6 +344,7 @@ class UserPreferences(context: Context) : DownloadPreferences {
                 remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
                 remove(KEY_ACTIVE_APK_FILE_NAME)
                 remove(KEY_ACTIVE_APK_DOWNLOAD_URL)
+                remove(KEY_ACTIVE_APK_EXPECTED_SIZE)
             }
         }
     }
@@ -369,6 +384,9 @@ class UserPreferences(context: Context) : DownloadPreferences {
         private const val KEY_ACTIVE_APK_CHECKSUMS_URL = "active_apk_checksums_url"
         private const val KEY_ACTIVE_APK_FILE_NAME = "active_apk_file_name"
         private const val KEY_ACTIVE_APK_DOWNLOAD_URL = "active_apk_download_url"
+        private const val KEY_ACTIVE_APK_EXPECTED_SIZE = "active_apk_expected_size"
+
+        private val apkMetaLock = Any()
 
         private val SETTINGS_KEYS = setOf(
             KEY_INSTANT_SHARE_MODE,

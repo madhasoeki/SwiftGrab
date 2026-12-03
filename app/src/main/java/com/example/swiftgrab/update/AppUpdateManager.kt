@@ -125,6 +125,7 @@ object AppUpdateManager {
     private const val READ_TIMEOUT_MS = 15_000
     private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
     private const val DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS = 250L
+    private const val DEFAULT_MAX_APK_TRANSFER_BYTES = 250L * 1024L * 1024L
     private const val POLL_INTERVAL_ACTIVE_MS = 500L
     private const val POLL_INTERVAL_PAUSED_MS = 3_000L
     private const val MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB
@@ -141,6 +142,7 @@ object AppUpdateManager {
 
     private val activeTransfers = ConcurrentHashMap<Long, PendingUpdateTransfer>()
     private val nextTransferSeq = AtomicLong(0L)
+    private val enqueueRequestSeq = AtomicLong(0L)
 
     private val ALLOWED_HTML_HOSTS get() = GitHubReleaseParser.ALLOWED_HTML_HOSTS
     private val ALLOWED_ASSET_HOSTS get() = GitHubReleaseParser.ALLOWED_ASSET_HOSTS
@@ -216,12 +218,13 @@ object AppUpdateManager {
 
     internal fun selectBestApkAsset(
         assets: List<ReleaseAsset>,
-        supportedAbis: Array<String>
+        supportedAbis: Array<String>,
+        releaseTag: String? = null
     ): ReleaseAsset? =
-        GitHubReleaseParser.selectBestApkAsset(assets, supportedAbis)
+        GitHubReleaseParser.selectBestApkAsset(assets, supportedAbis, releaseTag)
 
-    internal fun detectAbiInAssetName(fileName: String): String? =
-        GitHubReleaseParser.detectAbiInAssetName(fileName)
+    internal fun detectAbiInAssetName(fileName: String, releaseTag: String? = null): String? =
+        GitHubReleaseParser.detectAbiInAssetName(fileName, releaseTag)
 
     fun normalizeVersion(version: String): String =
         SemVerComparator.normalizeVersion(version)
@@ -288,9 +291,13 @@ object AppUpdateManager {
             return Result.failure(IllegalArgumentException("URL berkas APK tidak valid atau tidak ditemukan pada rilis ini."))
         }
 
+        val requestEpoch = enqueueRequestSeq.incrementAndGet()
         val approvedUrlResult = ApkVerifier.resolveValidatedAssetUrl(apkUrl, ALLOWED_ASSET_HOSTS)
         if (approvedUrlResult.isFailure) {
             return Result.failure(approvedUrlResult.exceptionOrNull()!!)
+        }
+        if (enqueueRequestSeq.get() != requestEpoch) {
+            return Result.failure(CancellationException("Permintaan unduhan APK tergantikan oleh permintaan yang lebih baru."))
         }
 
         val fileName = sanitizeApkFileName(updateInfo.apkFileName, updateInfo.tagName)
@@ -314,10 +321,15 @@ object AppUpdateManager {
             releaseTag = updateInfo.tagName,
             checksumsUrl = updateInfo.checksumsUrl,
             apkFileName = effectiveFileName,
-            apkDownloadUrl = apkUrl
+            apkDownloadUrl = apkUrl,
+            expectedSizeBytes = updateInfo.apkSizeBytes,
+            isStillCurrent = { enqueueRequestSeq.get() == requestEpoch }
         )
         if (!saved) {
             activeTransfers.remove(downloadId)
+            if (enqueueRequestSeq.get() != requestEpoch) {
+                return Result.failure(CancellationException("Permintaan unduhan APK tergantikan oleh permintaan yang lebih baru."))
+            }
             return Result.failure(IllegalStateException("Gagal menyimpan metadata unduhan APK pembaruan."))
         }
         if (displacedPreviousId != null && displacedPreviousId != downloadId) {
@@ -367,8 +379,22 @@ object AppUpdateManager {
             }
         }
 
+        if (!record.apkDownloadUrl.isNullOrBlank()) {
+            if (!isAllowedGitHubHttpsUrl(record.apkDownloadUrl, ALLOWED_ASSET_HOSTS)) {
+                preferences.clearActiveApkDownloadIfMatches(downloadId)
+                return null
+            }
+            return ApkDownloadState.Downloading(
+                downloadId = downloadId,
+                releaseTag = releaseTag,
+                progress = 0f,
+                downloadedBytes = 0L,
+                totalBytes = record.expectedSizeBytes.coerceAtLeast(0L)
+            )
+        }
+
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (downloadManager != null && record.apkDownloadUrl.isNullOrBlank()) {
+        if (downloadManager != null) {
             var checksumLookup: ChecksumLookupResult? = null
             val legacySnapshot = queryApkDownloadSnapshot(
                 context = context,
@@ -409,21 +435,22 @@ object AppUpdateManager {
         val apkDownloadUrl = transfer?.apkDownloadUrl ?: record?.apkDownloadUrl
         val checksumsUrl = transfer?.checksumsUrl ?: record?.checksumsUrl
         val apkFileName = transfer?.apkFileName ?: record?.apkFileName
-        val expectedSize = transfer?.expectedSizeBytes ?: 0L
+        val expectedSize = transfer?.expectedSizeBytes?.takeIf { it > 0L }
+            ?: record?.expectedSizeBytes?.takeIf { it > 0L }
+            ?: 0L
 
         val stagedFile = verifiedApkFile(context, downloadId)
         try {
             if (!stagedFile.exists() || stagedFile.length() <= 0L) {
                 if (apkDownloadUrl.isNullOrBlank()) {
-                    emit(
-                        observeLegacyDownloadManager(
-                            context = context,
-                            downloadId = downloadId,
-                            releaseTag = releaseTag,
-                            prefs = prefs,
-                            checksumsUrl = checksumsUrl,
-                            apkFileName = apkFileName
-                        )
+                    observeLegacyDownloadManager(
+                        context = context,
+                        downloadId = downloadId,
+                        releaseTag = releaseTag,
+                        prefs = prefs,
+                        checksumsUrl = checksumsUrl,
+                        apkFileName = apkFileName,
+                        emitState = { emit(it) }
                     )
                     return@flow
                 }
@@ -443,7 +470,13 @@ object AppUpdateManager {
                 val verifiedDir = verifiedApksDir(context)
                 val tempFile = File(verifiedDir, "update_${downloadId}_${UUID.randomUUID()}.tmp")
                 try {
-                    val contentLength = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize
+                    val trustedExpectedSize = expectedSize.takeIf { it > 0L }
+                    val maxAllowedBytes = trustedExpectedSize ?: DEFAULT_MAX_APK_TRANSFER_BYTES
+                    val headerLength = conn.contentLengthLong
+                    if (headerLength > maxAllowedBytes) {
+                        throw IOException("Ukuran berkas APK melebihi batas yang diharapkan ($headerLength bytes).")
+                    }
+                    val contentLength = headerLength.takeIf { it > 0L } ?: (trustedExpectedSize ?: 0L)
                     var downloadedBytes = 0L
                     var lastEmitMs = 0L
                     emit(
@@ -466,6 +499,9 @@ object AppUpdateManager {
                                 }
                                 val read = input.read(buffer)
                                 if (read == -1) break
+                                if (downloadedBytes + read > maxAllowedBytes) {
+                                    throw IOException("Ukuran berkas APK melebihi batas maksimum transfer ($maxAllowedBytes bytes).")
+                                }
                                 output.write(buffer, 0, read)
                                 downloadedBytes += read
                                 val now = System.currentTimeMillis()
@@ -490,11 +526,18 @@ object AppUpdateManager {
                             output.flush()
                         }
                     }
-                    if (downloadedBytes <= 0L || (conn.contentLengthLong > 0L && downloadedBytes != conn.contentLengthLong)) {
-                        throw IOException("Unduhan berkas APK tidak lengkap ($downloadedBytes bytes).")
+                    if (downloadedBytes <= 0L ||
+                        (headerLength > 0L && downloadedBytes != headerLength) ||
+                        (trustedExpectedSize != null && downloadedBytes != trustedExpectedSize)
+                    ) {
+                        throw IOException("Ukuran berkas APK tidak sesuai atau unduhan tidak lengkap ($downloadedBytes bytes).")
                     }
                     if (!tempFile.renameTo(stagedFile)) {
                         tempFile.copyTo(stagedFile, overwrite = true)
+                    }
+                    if (prefs.getActiveApkDownloadRecord()?.downloadId != downloadId) {
+                        runCatching { stagedFile.delete() }
+                        throw CancellationException("APK transfer superseded or canceled")
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -549,10 +592,14 @@ object AppUpdateManager {
         releaseTag: String,
         prefs: UserPreferences,
         checksumsUrl: String?,
-        apkFileName: String?
-    ): ApkDownloadState {
+        apkFileName: String?,
+        emitState: suspend (ApkDownloadState) -> Unit
+    ) {
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return ApkDownloadState.Failed(releaseTag, "DownloadManager tidak tersedia.")
+            ?: run {
+                emitState(ApkDownloadState.Failed(releaseTag, "DownloadManager tidak tersedia."))
+                return
+            }
         var cachedChecksumResult: ChecksumLookupResult? = null
         while (currentCoroutineContext().isActive) {
             val snapshot = queryApkDownloadSnapshot(
@@ -573,16 +620,18 @@ object AppUpdateManager {
             )
             if (snapshot == null) {
                 prefs.clearActiveApkDownloadIfMatches(downloadId)
-                return ApkDownloadState.Failed(releaseTag, "Unduhan dibatalkan.")
+                emitState(ApkDownloadState.Failed(releaseTag, "Unduhan dibatalkan."))
+                return
             }
+            emitState(snapshot)
             when (snapshot) {
                 is ApkDownloadState.ReadyToInstall,
-                is ApkDownloadState.PermissionRequired -> return snapshot
+                is ApkDownloadState.PermissionRequired -> return
                 is ApkDownloadState.Failed -> {
                     if (cachedChecksumResult !is ChecksumLookupResult.Failed) {
                         prefs.clearActiveApkDownloadIfMatches(downloadId)
                     }
-                    return snapshot
+                    return
                 }
                 else -> Unit
             }

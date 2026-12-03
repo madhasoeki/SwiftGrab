@@ -413,7 +413,7 @@ class DownloadForegroundService : Service() {
                     }
 
                     DownloadFileManager.cleanupTemporaryFiles(this@DownloadForegroundService, taskId)
-                    repository.updateStatus(taskId, DownloadStatus.CANCELED)
+                    repository.cancelIfNotCompleted(taskId)
                     DownloadFileManager.clearTaskCanceled(taskId)
                     notifications.cancelPausedNotification(taskId)
                 }
@@ -516,6 +516,7 @@ class DownloadForegroundService : Service() {
         val orphanedIds = orphanedSnapshot.map { it.key }
         val orphanedJobs = orphanedSnapshot.map { it.value }
         val metadataIds = metadataSnapshot.map { it.key }
+        orphanedIds.forEach { pausedTaskIds.add(it) }
         queueCollectorJob?.cancel()
         metadataSnapshot.forEach { it.value.cancel() }
         notifications.clearActiveTasks()

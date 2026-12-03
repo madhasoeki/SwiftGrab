@@ -94,7 +94,11 @@ internal object SemVerComparator {
             core.add(digits.toLongOrNull() ?: return null)
         }
         val dashPre = if (dashIdx >= 0) {
-            cleaned.substring(dashIdx + 1).takeIf { it.isNotBlank() }
+            val rawPre = cleaned.substring(dashIdx + 1)
+            if (rawPre.isEmpty() || rawPre.split('.').any { it.isEmpty() }) {
+                return null
+            }
+            rawPre
         } else {
             null
         }

@@ -25,6 +25,8 @@ class AppUpdateSecurityTest {
         assertTrue(SemVerComparator.isNewerVersion("1.0.0-alpha.2", "1.0.0-alpha.1"))
         assertTrue(SemVerComparator.isNewerVersion("1.0.1.hotfix", "1.0.0"))
         assertTrue(SemVerComparator.isNewerVersion("1.2.3--1", "1.2.3-0"))
+        assertFalse(SemVerComparator.isNewerVersion("v0.0.7-rc..1", "0.0.6"))
+        assertNull(SemVerComparator.parseSemVerOrNull("v0.0.7-rc..1"))
         assertFalse(SemVerComparator.isNewerVersion("1.0.0-alpha", "1.0.0"))
         assertEquals(0, SemVerComparator.compareSemVer("v1.2.3+build45", "1.2.3"))
     }
@@ -61,6 +63,14 @@ class AppUpdateSecurityTest {
             supportedAbis = arrayOf("arm64-v8a")
         )
         assertTrue(badChecksumResult is AppUpdateCheckResult.Error)
+
+        // When already on 0.0.7, untrusted checksum metadata on v0.0.7 should still report UpToDate
+        val sameVersionBadChecksum = GitHubReleaseParser.evaluateReleasePayload(
+            jsonBody = badChecksumsPayload,
+            currentVersionName = "0.0.7",
+            supportedAbis = arrayOf("arm64-v8a")
+        )
+        assertTrue(sameVersionBadChecksum is AppUpdateCheckResult.UpToDate)
     }
 
     @Test
@@ -89,6 +99,19 @@ class AppUpdateSecurityTest {
 
         val nonUniversalX86 = ReleaseAsset("SwiftGrab-nonuniversal-x86.apk", "https://github.com/madhasoeki/SwiftGrab/releases/download/v0.0.8/nonuniversal.apk")
         assertNull(GitHubReleaseParser.selectBestApkAsset(listOf(nonUniversalX86), arrayOf("arm64-v8a")))
+
+        // Release tag containing "universal" must not hijack ABI selection for split APKs
+        val tagWithUniversalAssets = listOf(
+            ReleaseAsset("SwiftGrab-v0.0.7-universal-x86_64.apk", "https://github.com/madhasoeki/SwiftGrab/releases/download/v0.0.7-universal/x86_64.apk"),
+            ReleaseAsset("SwiftGrab-v0.0.7-universal-arm64-v8a.apk", "https://github.com/madhasoeki/SwiftGrab/releases/download/v0.0.7-universal/arm64.apk")
+        )
+        val pickedArm64 = GitHubReleaseParser.selectBestApkAsset(
+            tagWithUniversalAssets,
+            arrayOf("arm64-v8a"),
+            releaseTag = "v0.0.7-universal"
+        )
+        assertEquals("SwiftGrab-v0.0.7-universal-arm64-v8a.apk", pickedArm64?.name)
+        assertNull(GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-v0.0.7-universal.apk", releaseTag = "v0.0.7-universal"))
     }
 
     @Test

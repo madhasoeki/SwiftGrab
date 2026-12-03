@@ -193,8 +193,46 @@ class DownloadDaoTest {
         )
 
         assertEquals(1, dao.pauseIfActive("active-task", progress = 55f, downloadedBytes = 550L, totalBytes = 1000L))
-        assertEquals(DownloadStatus.PAUSED, dao.getTaskById("active-task")?.status)
+        val paused = dao.getTaskById("active-task")!!
+        assertEquals(DownloadStatus.PAUSED, paused.status)
+        assertEquals(55f, paused.progress, 0.01f)
+        assertEquals(550L, paused.downloadedBytes)
+        assertEquals(1000L, paused.totalBytes)
+        assertEquals("", paused.speed)
+        assertEquals("", paused.eta)
         assertEquals(0, dao.pauseIfActive("completed-task"))
         assertEquals(DownloadStatus.COMPLETED, dao.getTaskById("completed-task")?.status)
+    }
+
+    @Test
+    fun `cancelIfNotCompleted cancels active tasks and never overwrites COMPLETED`() = runTest {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "cancel-active",
+                url = "https://youtube.com/watch?v=c10",
+                title = "Downloading",
+                status = DownloadStatus.DOWNLOADING,
+                speed = "1.2 MB/s",
+                eta = "00:15"
+            )
+        )
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "cancel-done",
+                url = "https://youtube.com/watch?v=c11",
+                title = "Done",
+                status = DownloadStatus.COMPLETED,
+                outputPath = "/sdcard/Download/SwiftGrab/c11.mp4"
+            )
+        )
+
+        assertEquals(1, dao.cancelIfNotCompleted("cancel-active"))
+        val canceled = dao.getTaskById("cancel-active")!!
+        assertEquals(DownloadStatus.CANCELED, canceled.status)
+        assertEquals("", canceled.speed)
+        assertEquals("", canceled.eta)
+
+        assertEquals(0, dao.cancelIfNotCompleted("cancel-done"))
+        assertEquals(DownloadStatus.COMPLETED, dao.getTaskById("cancel-done")?.status)
     }
 }

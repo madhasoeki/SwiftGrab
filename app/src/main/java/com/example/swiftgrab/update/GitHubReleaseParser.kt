@@ -34,39 +34,45 @@ internal object GitHubReleaseParser {
     private val UNIVERSAL_MARKER_PATTERN = Regex("(^|[-_.])universal($|[-_.])")
     private val CHECKSUM_LINE_REGEX = Regex("""^([a-fA-F0-9]{64})\s+\*?(.+)$""")
 
+    private data class ParsedReleaseResult(
+        val info: AppUpdateInfo,
+        val hasInvalidChecksumsUrl: Boolean
+    )
+
     fun evaluateReleasePayload(
         jsonBody: String,
         currentVersionName: String,
         supportedAbis: Array<String>
     ): AppUpdateCheckResult {
-        val releaseInfo = try {
-            parseLatestReleaseInternal(jsonBody, supportedAbis, throwOnInvalidChecksums = true)
-        } catch (e: SecurityException) {
-            return AppUpdateCheckResult.Error(e.message ?: "Metadata checksum rilis tidak valid.")
-        } ?: return AppUpdateCheckResult.UpToDate(SemVerComparator.normalizeVersion(currentVersionName))
+        val parsed = parseLatestReleaseInternal(jsonBody, supportedAbis)
+            ?: return AppUpdateCheckResult.UpToDate(SemVerComparator.normalizeVersion(currentVersionName))
+        val releaseInfo = parsed.info
 
         if (SemVerComparator.parseSemVerOrNull(releaseInfo.tagName) == null) {
             return AppUpdateCheckResult.Error("Format versi rilis tidak valid (${releaseInfo.tagName}).")
         }
 
-        return if (SemVerComparator.isNewerVersion(releaseInfo.tagName, currentVersionName)) {
-            AppUpdateCheckResult.UpdateAvailable(releaseInfo)
-        } else {
-            AppUpdateCheckResult.UpToDate(SemVerComparator.normalizeVersion(currentVersionName))
+        if (!SemVerComparator.isNewerVersion(releaseInfo.tagName, currentVersionName)) {
+            return AppUpdateCheckResult.UpToDate(SemVerComparator.normalizeVersion(currentVersionName))
         }
+
+        if (parsed.hasInvalidChecksumsUrl) {
+            return AppUpdateCheckResult.Error("URL checksums.txt rilis tidak valid atau tidak berasal dari host tepercaya.")
+        }
+
+        return AppUpdateCheckResult.UpdateAvailable(releaseInfo)
     }
 
     fun parseLatestRelease(
         jsonBody: String,
         supportedAbis: Array<String> = emptyArray()
     ): AppUpdateInfo? =
-        parseLatestReleaseInternal(jsonBody, supportedAbis, throwOnInvalidChecksums = false)
+        parseLatestReleaseInternal(jsonBody, supportedAbis)?.info
 
     private fun parseLatestReleaseInternal(
         jsonBody: String,
-        supportedAbis: Array<String>,
-        throwOnInvalidChecksums: Boolean
-    ): AppUpdateInfo? {
+        supportedAbis: Array<String>
+    ): ParsedReleaseResult? {
         val json = JSONObject(jsonBody)
         if (json.optBoolean("draft", false) || json.optBoolean("prerelease", false)) {
             return null
@@ -88,6 +94,7 @@ internal object GitHubReleaseParser {
 
         val apkAssets = mutableListOf<ReleaseAsset>()
         var checksumsUrl: String? = null
+        var hasInvalidChecksumsUrl = false
         val assetsArray = json.optJSONArray("assets")
         if (assetsArray != null) {
             for (i in 0 until assetsArray.length()) {
@@ -98,9 +105,7 @@ internal object GitHubReleaseParser {
 
                 if (assetName.equals("checksums.txt", ignoreCase = true)) {
                     if (!isAllowedGitHubHttpsUrl(downloadUrl, ALLOWED_ASSET_HOSTS)) {
-                        if (throwOnInvalidChecksums) {
-                            throw SecurityException("URL checksums.txt rilis tidak valid atau tidak berasal dari host tepercaya.")
-                        }
+                        hasInvalidChecksumsUrl = true
                         continue
                     }
                     checksumsUrl = downloadUrl
@@ -124,23 +129,27 @@ internal object GitHubReleaseParser {
             }
         }
 
-        val bestAsset = selectBestApkAsset(apkAssets, supportedAbis)
+        val bestAsset = selectBestApkAsset(apkAssets, supportedAbis, releaseTag = rawTag)
 
-        return AppUpdateInfo(
-            versionName = normalizedVersion,
-            tagName = rawTag,
-            changelog = changelog,
-            htmlUrl = htmlUrl,
-            apkDownloadUrl = bestAsset?.downloadUrl,
-            apkFileName = bestAsset?.name,
-            apkSizeBytes = bestAsset?.sizeBytes ?: 0L,
-            checksumsUrl = checksumsUrl
+        return ParsedReleaseResult(
+            info = AppUpdateInfo(
+                versionName = normalizedVersion,
+                tagName = rawTag,
+                changelog = changelog,
+                htmlUrl = htmlUrl,
+                apkDownloadUrl = bestAsset?.downloadUrl,
+                apkFileName = bestAsset?.name,
+                apkSizeBytes = bestAsset?.sizeBytes ?: 0L,
+                checksumsUrl = checksumsUrl
+            ),
+            hasInvalidChecksumsUrl = hasInvalidChecksumsUrl
         )
     }
 
     fun selectBestApkAsset(
         assets: List<ReleaseAsset>,
-        supportedAbis: Array<String>
+        supportedAbis: Array<String>,
+        releaseTag: String? = null
     ): ReleaseAsset? {
         if (assets.isEmpty()) return null
 
@@ -148,33 +157,51 @@ internal object GitHubReleaseParser {
             val cleanAbi = abi.trim().lowercase(Locale.US)
             if (cleanAbi.isEmpty()) continue
             val matched = assets.firstOrNull { asset ->
-                detectAbiInAssetName(asset.name) == cleanAbi
+                detectAbiInAssetName(asset.name, releaseTag) == cleanAbi
             }
             if (matched != null) return matched
         }
 
         val universal = assets.firstOrNull { asset ->
-            isUniversalAssetName(asset.name)
+            isUniversalAssetName(asset.name, releaseTag)
         }
         if (universal != null) return universal
 
         return assets.firstOrNull { asset ->
-            detectAbiInAssetName(asset.name) == null
+            detectAbiInAssetName(asset.name, releaseTag) == null
         }
     }
 
-    private fun isUniversalAssetName(fileName: String): Boolean {
+    private fun extractAssetClassifierStem(fileName: String, releaseTag: String?): String {
         val stem = fileName.substringBeforeLast('.', fileName).lowercase(Locale.US)
-        return UNIVERSAL_MARKER_PATTERN.containsMatchIn(stem)
+        val cleanTag = releaseTag?.trim()?.lowercase(Locale.US).orEmpty()
+        if (cleanTag.isEmpty()) return stem
+        val normalizedTag = SemVerComparator.normalizeVersion(cleanTag).lowercase(Locale.US)
+        val prefixes = listOf(
+            "swiftgrab-$cleanTag",
+            "swiftgrab-$normalizedTag"
+        ).distinct()
+        for (prefix in prefixes) {
+            if (stem == prefix) return ""
+            if (stem.startsWith("$prefix-") || stem.startsWith("${prefix}_") || stem.startsWith("$prefix.")) {
+                return stem.substring(prefix.length + 1)
+            }
+        }
+        return stem
     }
 
-    fun detectAbiInAssetName(fileName: String): String? {
-        if (isUniversalAssetName(fileName)) {
+    private fun isUniversalAssetName(fileName: String, releaseTag: String? = null): Boolean {
+        val classifierStem = extractAssetClassifierStem(fileName, releaseTag)
+        return UNIVERSAL_MARKER_PATTERN.containsMatchIn(classifierStem)
+    }
+
+    fun detectAbiInAssetName(fileName: String, releaseTag: String? = null): String? {
+        val classifierStem = extractAssetClassifierStem(fileName, releaseTag)
+        if (UNIVERSAL_MARKER_PATTERN.containsMatchIn(classifierStem)) {
             return null
         }
-        val stem = fileName.substringBeforeLast('.', fileName).lowercase(Locale.US)
         return KNOWN_ABI_MARKERS.firstOrNull { marker ->
-            ABI_MARKER_PATTERNS[marker]?.containsMatchIn(stem) == true
+            ABI_MARKER_PATTERNS[marker]?.containsMatchIn(classifierStem) == true
         }
     }
 

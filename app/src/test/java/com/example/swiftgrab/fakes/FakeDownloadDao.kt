@@ -131,6 +131,26 @@ class FakeDownloadDao : DownloadDao {
         return 1
     }
 
+    override suspend fun cancelIfNotCompleted(
+        id: String,
+        canceledStatus: DownloadStatus,
+        completedStatus: DownloadStatus,
+        updatedAt: Long
+    ): Int {
+        val current = tasks.value[id] ?: return 0
+        if (current.status == completedStatus) return 0
+        tasks.value = tasks.value + (
+            id to current.copy(
+                status = canceledStatus,
+                errorMessage = null,
+                speed = "",
+                eta = "",
+                updatedAt = updatedAt
+            )
+        )
+        return 1
+    }
+
     override suspend fun updateStatus(
         id: String,
         status: DownloadStatus,

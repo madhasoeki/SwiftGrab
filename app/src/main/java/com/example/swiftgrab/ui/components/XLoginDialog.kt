@@ -109,13 +109,11 @@ fun XLoginDialog(
 
     val handleDismiss = {
         if (!isAlreadyLoggedIn) {
-            val appScope = (context.applicationContext as? SwiftGrabApp)?.appScope
+            val app = context.applicationContext as? SwiftGrabApp
             runCatching {
                 val cm = CookieManager.getInstance()
                 cm.removeAllCookies {
-                    appScope?.launch {
-                        runCatching { cm.flush() }
-                    }
+                    app?.flushWebViewCookiesAsync()
                 }
             }
         }
@@ -215,24 +213,26 @@ fun XLoginDialog(
                                         isSaving = true
                                         val appContext = context.applicationContext
                                         coroutineScope.launch {
-                                            val saved = withContext(NonCancellable + Dispatchers.IO) {
-                                                CookieStorageManager.saveXCookies(appContext, merged)
-                                            }
-                                            withContext(NonCancellable + Dispatchers.Main.immediate) {
-                                                isSaving = false
-                                                if (saved) {
-                                                    Toast.makeText(
-                                                        appContext,
-                                                        resources.getString(R.string.x_login_success),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                    onLoginSuccess()
-                                                } else {
-                                                    Toast.makeText(
-                                                        appContext,
-                                                        resources.getString(R.string.x_login_save_failed),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                            withContext(NonCancellable) {
+                                                val saved = withContext(Dispatchers.IO) {
+                                                    CookieStorageManager.saveXCookies(appContext, merged)
+                                                }
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    isSaving = false
+                                                    if (saved) {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            resources.getString(R.string.x_login_success),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                        onLoginSuccess()
+                                                    } else {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            resources.getString(R.string.x_login_save_failed),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
                                                 }
                                             }
                                         }

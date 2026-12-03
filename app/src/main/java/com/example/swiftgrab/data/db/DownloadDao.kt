@@ -121,6 +121,24 @@ interface DownloadDao {
     @Query(
         """
         UPDATE download_tasks
+        SET status = :canceledStatus,
+            errorMessage = NULL,
+            speed = '',
+            eta = '',
+            updatedAt = :updatedAt
+        WHERE id = :id AND status != :completedStatus
+        """
+    )
+    suspend fun cancelIfNotCompleted(
+        id: String,
+        canceledStatus: DownloadStatus = DownloadStatus.CANCELED,
+        completedStatus: DownloadStatus = DownloadStatus.COMPLETED,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
         SET status = :status,
             errorMessage = :errorMessage,
             updatedAt = :updatedAt

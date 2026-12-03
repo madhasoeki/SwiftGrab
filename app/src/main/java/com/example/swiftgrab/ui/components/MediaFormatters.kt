@@ -47,10 +47,9 @@ internal fun parseDisplayError(errorMessage: String?): String {
                 .firstOrNull { it.isNotEmpty() }
                 ?: return stringResource(R.string.task_error_generic)
             val withoutErrorPrefix = firstLine.replaceFirst(LEADING_ERROR_PREFIX_REGEX, "").trim()
+            val hasExtractorTag = LEADING_EXTRACTOR_TAG_REGEX.containsMatchIn(withoutErrorPrefix)
             val strippedTag = withoutErrorPrefix.replaceFirst(LEADING_EXTRACTOR_TAG_REGEX, "").trim()
-            val cleanLine = if (strippedTag.contains(": ") &&
-                (firstLine.startsWith("ERROR:", ignoreCase = true) || firstLine.startsWith("["))
-            ) {
+            val cleanLine = if (hasExtractorTag && strippedTag.contains(": ")) {
                 strippedTag.substringAfter(": ").trim().ifBlank { strippedTag }
             } else {
                 withoutErrorPrefix.ifBlank { strippedTag }

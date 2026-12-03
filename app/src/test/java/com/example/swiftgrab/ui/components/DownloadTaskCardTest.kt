@@ -318,4 +318,17 @@ class DownloadTaskCardTest {
         renderCard(task = multilineErrorTask)
         composeTestRule.onNodeWithText("Gagal • Could not save download").assertIsDisplayed()
     }
+
+    @Test
+    fun `failed task preserves non-extractor diagnostic subject before colon`() {
+        val unsupportedUrlTask = DownloadTaskEntity(
+            id = "task-err-subject",
+            url = "https://example.com/video",
+            title = "Unsupported Subject",
+            status = DownloadStatus.FAILED,
+            errorMessage = "ERROR: Unsupported URL: https://example.com/video"
+        )
+        renderCard(task = unsupportedUrlTask)
+        composeTestRule.onNodeWithText("Gagal • Unsupported URL: https://example.com/video").assertIsDisplayed()
+    }
 }
