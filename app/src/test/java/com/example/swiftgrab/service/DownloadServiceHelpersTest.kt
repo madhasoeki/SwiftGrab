@@ -37,6 +37,10 @@ class DownloadServiceHelpersTest {
         assertTrue(truncated.endsWith("…"))
 
         assertEquals("IllegalArgumentException", DownloadErrorSanitizer.sanitize(IllegalArgumentException()))
+        assertEquals(
+            "Download failed",
+            DownloadErrorSanitizer.sanitize(RuntimeException("[debug] internal traceback line only"))
+        )
     }
 
     @Test

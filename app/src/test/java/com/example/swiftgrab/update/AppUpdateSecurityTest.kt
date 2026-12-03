@@ -1,12 +1,20 @@
 package com.example.swiftgrab.update
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
 class AppUpdateSecurityTest {
 
     @Test
@@ -15,6 +23,7 @@ class AppUpdateSecurityTest {
         assertTrue(SemVerComparator.isNewerVersion("1.0.0", "1.0.0-alpha.1"))
         assertTrue(SemVerComparator.isNewerVersion("1.0.0-beta", "1.0.0-alpha.9"))
         assertTrue(SemVerComparator.isNewerVersion("1.0.0-alpha.2", "1.0.0-alpha.1"))
+        assertTrue(SemVerComparator.isNewerVersion("1.0.1.hotfix", "1.0.0"))
         assertFalse(SemVerComparator.isNewerVersion("1.0.0-alpha", "1.0.0"))
         assertEquals(0, SemVerComparator.compareSemVer("v1.2.3+build45", "1.2.3"))
     }
@@ -38,10 +47,18 @@ class AppUpdateSecurityTest {
     }
 
     @Test
-    fun `parseChecksumForAsset and computeSha256 verify release digests`() {
-        val samplePayload = "swiftgrab-release-apk-bytes".toByteArray(Charsets.UTF_8)
+    fun `detectAbiInAssetName treats universal marker as ABI-agnostic even alongside ABI tokens`() {
+        assertNull(GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-universal-v0.0.8.apk"))
+        assertNull(GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-arm64-v8a-universal-release.apk"))
+        assertEquals("arm64-v8a", GitHubReleaseParser.detectAbiInAssetName("SwiftGrab-v0.0.8-arm64-v8a.apk"))
+    }
+
+    @Test
+    fun `parseChecksumForAsset and computeSha256 match known SHA-256 vector`() {
+        val samplePayload = "abc".toByteArray(Charsets.UTF_8)
+        val expectedAbcDigest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         val digest = ApkVerifier.computeSha256(ByteArrayInputStream(samplePayload))
-        assertEquals(64, digest.length)
+        assertEquals(expectedAbcDigest, digest)
 
         val manifest = """
             aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  release-assets/SwiftGrab-v0.0.7-armeabi-v7a.apk
@@ -53,5 +70,19 @@ class AppUpdateSecurityTest {
             GitHubReleaseParser.parseChecksumForAsset(manifest, "SwiftGrab-v0.0.7-arm64-v8a.apk")
         )
         assertNull(GitHubReleaseParser.parseChecksumForAsset(manifest, "SwiftGrab-v0.0.7-x86_64.apk"))
+    }
+
+    @Test
+    fun `verifyDownloadedApk fails cleanly on invalid archive or missing file`() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val tempFile = File.createTempFile("bad_update_", ".apk", context.cacheDir).apply {
+            writeText("not-a-valid-apk-archive")
+        }
+        try {
+            val result = ApkVerifier.verifyDownloadedApk(context, tempFile, expectedSha256 = null)
+            assertTrue(result.isFailure)
+        } finally {
+            tempFile.delete()
+        }
     }
 }

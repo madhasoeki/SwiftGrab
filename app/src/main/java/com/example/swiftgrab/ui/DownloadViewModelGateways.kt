@@ -26,10 +26,10 @@ internal interface DownloadEngineGateway {
 }
 
 internal interface DownloadServiceGateway {
-    fun startDownload(url: String, preset: DownloadPreset, taskId: String? = null)
-    fun pause(taskId: String)
-    fun resume(taskId: String)
-    fun cancel(taskId: String)
+    fun startDownload(url: String, preset: DownloadPreset, taskId: String? = null): Boolean
+    fun pause(taskId: String): Boolean
+    fun resume(taskId: String): Boolean
+    fun cancel(taskId: String): Boolean
     fun cleanupTemporaryFiles(taskId: String)
 }
 
@@ -92,8 +92,8 @@ internal class AndroidDownloadServiceGateway(
     private val context: Context
 ) : DownloadServiceGateway {
 
-    override fun startDownload(url: String, preset: DownloadPreset, taskId: String?) {
-        DownloadForegroundService.startDownload(
+    override fun startDownload(url: String, preset: DownloadPreset, taskId: String?): Boolean {
+        return DownloadForegroundService.startDownload(
             context = context,
             url = url,
             preset = preset,
@@ -101,16 +101,16 @@ internal class AndroidDownloadServiceGateway(
         )
     }
 
-    override fun pause(taskId: String) {
-        DownloadForegroundService.pause(context, taskId)
+    override fun pause(taskId: String): Boolean {
+        return DownloadForegroundService.pause(context, taskId)
     }
 
-    override fun resume(taskId: String) {
-        DownloadForegroundService.resume(context, taskId)
+    override fun resume(taskId: String): Boolean {
+        return DownloadForegroundService.resume(context, taskId)
     }
 
-    override fun cancel(taskId: String) {
-        DownloadForegroundService.cancel(context, taskId)
+    override fun cancel(taskId: String): Boolean {
+        return DownloadForegroundService.cancel(context, taskId)
     }
 
     override fun cleanupTemporaryFiles(taskId: String) {

@@ -20,13 +20,14 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan
 - Pengerasan konfigurasi build & CI/CD (menjaga `-dontobfuscate` untuk proteksi JNI/Jackson, aturan R8 minimal, penonaktifan fallback debug signing otomatis tanpa keystore, dan pembatasan pemicu PR Agent).
 
 ### Diperbaiki
-- Pencegahan reset progres ke 0% saat baris log non-progres yt-dlp muncul, pembersihan argumen `--downloader-args` berlebih, dan peningkatan seleksi berkas media selesai di direktori staging.
+- Pencegahan reset progres ke 0% saat baris log non-progres yt-dlp muncul, pembersihan argumen `--downloader-args` berlebih, dan peningkatan seleksi berkas media selesai di direktori staging (termasuk mempertahankan judul berisi `.part1` dan mengecualikan berkas tersembunyi).
 - Penanganan sinkron batas waktu foreground service Android 15 (`onTimeout`), pencegahan ANR inisialisasi `YoutubeDL`, serta pencegahan status `CANCELED` tertimpa oleh ekspor tertunda (`markCompleted` guard & rollback).
+- Perbaikan atomisitas klaim tugas antrean (`claimQueuedTask`), aksi notifikasi per-tugas pada multi-unduhan aktif, keandalan pembersihan WebView `XLoginDialog` dan penyimpanan SAF di latar belakang saat rotasi layar.
 - Perbaikan kebocoran WebView (`AndroidView.onRelease`), pembacaan clipboard di dialog manual pada API 33+, serta sinkronisasi `StateFlow` `UserPreferences` lewat `OnSharedPreferenceChangeListener`.
 
 ### Keamanan
-- Penyempitan scope `FileProvider` publik hanya ke `Download/SwiftGrab/`, penyalinan cookie per-task terisolasi dengan proteksi izin berkas & tolak injeksi CRLF/tab pada Netscape cookie.
-- Penguatan validasi URL (blokir IPv6 terlarang/ULA/NAT64/IPv4-mapped, IPv4 shorthand/octal/hex/CGNAT, skema `intent://`/`blob:`/`vbscript:`), proteksi path traversal SAF, aturan `data_extraction_rules.xml`, serta whitelist aksi `DownloadActionReceiver` dan host HTTPS GitHub pada auto-updater.
+- Penyempitan scope `FileProvider` publik hanya ke `Download/SwiftGrab/` dan `cache/verified_apks/`, penyalinan cookie per-task terisolasi di direktori privat dengan proteksi izin berkas & tolak injeksi CRLF/tab pada Netscape cookie.
+- Penguatan validasi URL (blokir IPv6 terlarang/ULA/NAT64/IPv4-mapped/tanpa kurung siku, IPv4 shorthand/octal/hex/CGNAT, skema `intent://`/`blob:`/`vbscript:`), proteksi path traversal SAF, aturan `data_extraction_rules.xml`, serta validasi redirect manual & verifikasi APK ke cache privat pada auto-updater.
 
 ## [0.0.6] - 2026-11-22
 

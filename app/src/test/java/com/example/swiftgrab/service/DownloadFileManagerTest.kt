@@ -41,6 +41,25 @@ class DownloadFileManagerTest {
     }
 
     @Test
+    fun `findCompletedMediaFile preserves completed titles containing part1 while excluding partial fragments and dotfiles`() {
+        val stagingDir = tempFolder.newFolder(".staging_part1_test")
+
+        File(stagingDir, ".task_cookies.txt").apply { writeText("# Netscape HTTP Cookie File") }
+        File(stagingDir, "video.mp4.part").apply { writeText("partial") }
+        File(stagingDir, "video.mp4.part1").apply { writeText("partial-seg") }
+        File(stagingDir, "video.mp4.part-frag2").apply { writeText("partial-frag") }
+
+        assertNull(DownloadFileManager.findCompletedMediaFile(stagingDir))
+
+        val legitimateEpisode = File(stagingDir, "clip.part1 [id123].mp4").apply {
+            writeText("completed-episode-bytes")
+        }
+        val detected = DownloadFileManager.findCompletedMediaFile(stagingDir)
+        assertNotNull(detected)
+        assertEquals(legitimateEpisode.absolutePath, detected?.absolutePath)
+    }
+
+    @Test
     fun `findCompletedMediaFile prefers media extension over larger sidecar file`() {
         val stagingDir = tempFolder.newFolder(".staging_media_pref")
 

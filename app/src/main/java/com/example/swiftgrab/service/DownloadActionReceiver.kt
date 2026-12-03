@@ -1,5 +1,6 @@
 package com.example.swiftgrab.service
 
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -27,7 +28,13 @@ class DownloadActionReceiver : BroadcastReceiver() {
             this.action = action
             putExtra(EXTRA_TASK_ID, taskId)
         }
-        DownloadForegroundService.startForegroundServiceSafely(context, serviceIntent)
+        val started = DownloadForegroundService.startForegroundServiceSafely(context, serviceIntent)
+        if (!started) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null) {
+                DownloadNotificationManager(context, nm).showServiceStartFailedNotification(taskId)
+            }
+        }
     }
 
     companion object {

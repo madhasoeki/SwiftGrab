@@ -174,37 +174,6 @@ internal fun UpdateAvailableDialogContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = stringResource(R.string.update_dialog_changelog_label),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 72.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            text = updateInfo.changelog,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
                 when (effectiveDownloadState) {
                     is ApkDownloadState.Downloading -> {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -300,6 +269,37 @@ internal fun UpdateAvailableDialogContent(
                     }
                     ApkDownloadState.Idle -> Unit
                 }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = stringResource(R.string.update_dialog_changelog_label),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = updateInfo.changelog,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -375,6 +375,9 @@ internal fun UpdateAvailableDialogContent(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = when {
+                                    (effectiveDownloadState as? ApkDownloadState.Downloading)?.isPaused == true -> {
+                                        stringResource(R.string.update_dialog_waiting)
+                                    }
                                     isDownloading -> stringResource(R.string.update_dialog_downloading)
                                     effectiveDownloadState is ApkDownloadState.Failed -> {
                                         stringResource(R.string.update_dialog_retry)

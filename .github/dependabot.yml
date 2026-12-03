@@ -13,14 +13,18 @@ updates:
           - "androidx.*"
         exclude-patterns:
           - "androidx.compose.*"
+          - "androidx.compose:*"
           - "androidx.test.*"
+          - "androidx.test:*"
       compose:
         patterns:
           - "androidx.compose.*"
+          - "androidx.compose:*"
       testing:
         patterns:
           - "junit:*"
           - "androidx.test.*"
+          - "androidx.test:*"
           - "org.robolectric:*"
           - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
     labels:

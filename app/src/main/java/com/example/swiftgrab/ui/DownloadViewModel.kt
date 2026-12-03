@@ -31,7 +31,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 enum class TaskFilter(
     val title: String,
@@ -73,11 +76,21 @@ sealed interface AppUpdateState {
 }
 
 sealed interface DownloadUiEvent {
-    data class LaunchApkInstaller(val apkUri: Uri) : DownloadUiEvent
+    data class LaunchApkInstaller(
+        val apkUri: Uri,
+        val downloadId: Long = -1L,
+        val releaseTag: String = ""
+    ) : DownloadUiEvent
     data object OpenUnknownSourcesSettings : DownloadUiEvent
     data class OpenReleasePage(val url: String) : DownloadUiEvent
     data object RequestLegacyStoragePermission : DownloadUiEvent
+    data class ShowToast(
+        @param:StringRes val messageRes: Int,
+        val formatArg: String? = null
+    ) : DownloadUiEvent
 }
+
+data class PendingStoragePermissionPrompt(val requestId: Long)
 
 data class DownloadUiState(
     val tasks: List<DownloadTaskEntity> = emptyList(),
@@ -138,6 +151,10 @@ class DownloadViewModel internal constructor(
     private val _pendingLegacyStorageDownload = MutableStateFlow<PendingDownloadRequest?>(null)
     val pendingLegacyStorageDownload: StateFlow<PendingDownloadRequest?> = _pendingLegacyStorageDownload.asStateFlow()
 
+    private val _unacknowledgedLegacyPermissionRequest = MutableStateFlow<PendingStoragePermissionPrompt?>(null)
+    val unacknowledgedLegacyPermissionRequest: StateFlow<PendingStoragePermissionPrompt?> =
+        _unacknowledgedLegacyPermissionRequest.asStateFlow()
+
     private val _uiEvents = Channel<DownloadUiEvent>(Channel.BUFFERED)
     val uiEvents: Flow<DownloadUiEvent> = _uiEvents.receiveAsFlow()
 
@@ -146,6 +163,10 @@ class DownloadViewModel internal constructor(
     private var hasAutoCheckedAppUpdate = false
     private var apkDownloadObserverJob: Job? = null
     private var activeApkDownloadId: Long? = null
+    private var apkEnqueueGeneration = 0L
+    private var legacyPermissionRequestSeq = 0L
+    private val xAuthGeneration = AtomicLong(0L)
+    private val cookieMutationMutex = Mutex()
 
     init {
         loadInitialState()
@@ -309,19 +330,35 @@ class DownloadViewModel internal constructor(
         _clipboardSuggestionUrl.value = null
     }
 
+    private fun queueLegacyStorageRequest(request: PendingDownloadRequest) {
+        _pendingLegacyStorageDownload.value = request
+        _unacknowledgedLegacyPermissionRequest.value = PendingStoragePermissionPrompt(++legacyPermissionRequestSeq)
+        _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+    }
+
+    fun acknowledgeLegacyStoragePermissionPrompt(requestId: Long) {
+        val current = _unacknowledgedLegacyPermissionRequest.value
+        if (current?.requestId == requestId) {
+            _unacknowledgedLegacyPermissionRequest.value = null
+        }
+    }
+
     fun startDownload(url: String, preset: DownloadPreset) {
         val safeUrl = UrlValidator.extractUrl(url) ?: return
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
-            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Single(safeUrl, preset)
-            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+            queueLegacyStorageRequest(PendingDownloadRequest.Single(safeUrl, preset))
             return
         }
-        preferences.setLastHandledClipboardUrl(safeUrl)
-        _clipboardSuggestionUrl.value = null
-        taskDispatcher.startDownload(
+        val dispatched = taskDispatcher.startDownload(
             url = safeUrl,
             preset = preset
         )
+        if (dispatched) {
+            preferences.setLastHandledClipboardUrl(safeUrl)
+            _clipboardSuggestionUrl.value = null
+        } else {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
+        }
     }
 
     fun startBatchDownloads(urls: List<String>, preset: DownloadPreset) {
@@ -329,35 +366,46 @@ class DownloadViewModel internal constructor(
         if (validUrls.isEmpty()) return
 
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
-            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Batch(validUrls, preset)
-            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+            queueLegacyStorageRequest(PendingDownloadRequest.Batch(validUrls, preset))
             return
         }
-        val currentBannerUrl = _clipboardSuggestionUrl.value
-        if (currentBannerUrl != null && validUrls.contains(currentBannerUrl)) {
-            preferences.setLastHandledClipboardUrl(currentBannerUrl)
-            _clipboardSuggestionUrl.value = null
-        }
+        var anyDispatched = false
         for (url in validUrls) {
-            taskDispatcher.startDownload(url = url, preset = preset)
+            if (taskDispatcher.startDownload(url = url, preset = preset)) {
+                anyDispatched = true
+            }
+        }
+        if (anyDispatched) {
+            val currentBannerUrl = _clipboardSuggestionUrl.value
+            if (currentBannerUrl != null && validUrls.contains(currentBannerUrl)) {
+                preferences.setLastHandledClipboardUrl(currentBannerUrl)
+                _clipboardSuggestionUrl.value = null
+            }
+        } else {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
         }
     }
 
     fun pauseTask(taskId: String) {
-        taskDispatcher.pause(taskId)
+        if (!taskDispatcher.pause(taskId)) {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
+        }
     }
 
     fun resumeTask(taskId: String) {
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
-            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Resume(taskId)
-            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+            queueLegacyStorageRequest(PendingDownloadRequest.Resume(taskId))
             return
         }
-        taskDispatcher.resume(taskId)
+        if (!taskDispatcher.resume(taskId)) {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
+        }
     }
 
     fun cancelTask(taskId: String) {
-        taskDispatcher.cancel(taskId)
+        if (!taskDispatcher.cancel(taskId)) {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
+        }
     }
 
     fun deleteTask(taskId: String) {
@@ -369,16 +417,13 @@ class DownloadViewModel internal constructor(
 
     fun retryTask(task: DownloadTaskEntity) {
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
-            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Retry(task)
-            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+            queueLegacyStorageRequest(PendingDownloadRequest.Retry(task))
             return
         }
         val preset = DownloadPreset.fromTask(task.formatLabel, task.audioOnly, task.presetName)
-        taskDispatcher.startDownload(
-            url = task.url,
-            preset = preset,
-            taskId = task.id
-        )
+        if (!taskDispatcher.startDownload(url = task.url, preset = preset, taskId = task.id)) {
+            _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed))
+        }
     }
 
     /**
@@ -387,6 +432,11 @@ class DownloadViewModel internal constructor(
     fun executePendingLegacyStorageDownload() {
         val pending = _pendingLegacyStorageDownload.value ?: return
         _pendingLegacyStorageDownload.value = null
+        _unacknowledgedLegacyPermissionRequest.value = null
+        dispatchPendingLegacyRequest(pending)
+    }
+
+    private fun dispatchPendingLegacyRequest(pending: PendingDownloadRequest) {
         when (pending) {
             is PendingDownloadRequest.Single -> startDownload(pending.url, pending.preset)
             is PendingDownloadRequest.Batch -> startBatchDownloads(pending.urls, pending.preset)
@@ -397,6 +447,28 @@ class DownloadViewModel internal constructor(
 
     fun clearPendingLegacyStorageDownload() {
         _pendingLegacyStorageDownload.value = null
+        _unacknowledgedLegacyPermissionRequest.value = null
+    }
+
+    fun completeLegacyStoragePicker(uri: Uri) {
+        val capturedPending = _pendingLegacyStorageDownload.value
+        viewModelScope.launch {
+            val display = setStorageDirFromUri(uri)
+            if (display != null) {
+                _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_storage_dir_updated, display))
+                if (capturedPending != null && _pendingLegacyStorageDownload.value === capturedPending) {
+                    _pendingLegacyStorageDownload.value = null
+                    _unacknowledgedLegacyPermissionRequest.value = null
+                    dispatchPendingLegacyRequest(capturedPending)
+                }
+            } else {
+                _uiEvents.trySend(DownloadUiEvent.ShowToast(R.string.toast_storage_dir_error))
+                if (capturedPending != null && _pendingLegacyStorageDownload.value === capturedPending) {
+                    _pendingLegacyStorageDownload.value = null
+                    _unacknowledgedLegacyPermissionRequest.value = null
+                }
+            }
+        }
     }
 
     fun clearCompletedTasks() {
@@ -538,6 +610,13 @@ class DownloadViewModel internal constructor(
                 updateGateway.restorePersistedApkDownloadState()
             } ?: return@launch
             if (activeApkDownloadId != null) return@launch
+            val discoveredUpdate = (_appUpdateState.value as? AppUpdateState.UpdateAvailable)?.info
+            if (discoveredUpdate != null && !restored.matchesRelease(discoveredUpdate)) {
+                withContext(ioDispatcher) {
+                    preferences.clearActiveApkDownload()
+                }
+                return@launch
+            }
             when (restored) {
                 is ApkDownloadState.Downloading -> {
                     activeApkDownloadId = restored.downloadId
@@ -549,7 +628,10 @@ class DownloadViewModel internal constructor(
                     )
                 }
                 is ApkDownloadState.ReadyToInstall,
-                is ApkDownloadState.PermissionRequired -> {
+                is ApkDownloadState.PermissionRequired,
+                is ApkDownloadState.Failed -> {
+                    activeApkDownloadId = (restored as? ApkDownloadState.ReadyToInstall)?.downloadId
+                        ?: (restored as? ApkDownloadState.PermissionRequired)?.downloadId
                     _apkDownloadState.value = restored
                 }
                 else -> Unit
@@ -567,6 +649,10 @@ class DownloadViewModel internal constructor(
             return
         }
 
+        val generation = ++apkEnqueueGeneration
+        apkDownloadObserverJob?.cancel()
+        activeApkDownloadId = null
+
         val releaseTag = updateInfo.tagName
         _apkDownloadState.value = ApkDownloadState.Downloading(
             downloadId = -1L,
@@ -579,6 +665,9 @@ class DownloadViewModel internal constructor(
         viewModelScope.launch {
             val enqueueResult = withContext(ioDispatcher) {
                 updateGateway.enqueueApkDownload(updateInfo)
+            }
+            if (generation != apkEnqueueGeneration) {
+                return@launch
             }
             enqueueResult.onFailure { error ->
                 activeApkDownloadId = null
@@ -610,10 +699,25 @@ class DownloadViewModel internal constructor(
                 if (activeApkDownloadId != downloadId) return@collect
                 _apkDownloadState.value = state
                 if (autoLaunchInstaller && state is ApkDownloadState.ReadyToInstall) {
-                    _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
+                    _uiEvents.trySend(
+                        DownloadUiEvent.LaunchApkInstaller(
+                            apkUri = state.apkUri,
+                            downloadId = state.downloadId,
+                            releaseTag = state.releaseTag
+                        )
+                    )
                 }
             }
         }
+    }
+
+    fun canLaunchApkInstaller(downloadId: Long, releaseTag: String): Boolean {
+        val state = _apkDownloadState.value as? ApkDownloadState.ReadyToInstall ?: return false
+        val availableInfo = (_appUpdateState.value as? AppUpdateState.UpdateAvailable)?.info
+        if (availableInfo != null && !state.matchesRelease(availableInfo)) return false
+        if (downloadId > 0L && state.downloadId != downloadId) return false
+        if (releaseTag.isNotBlank() && state.releaseTag != releaseTag) return false
+        return true
     }
 
     /**
@@ -625,7 +729,13 @@ class DownloadViewModel internal constructor(
         when (val state = _apkDownloadState.value) {
             is ApkDownloadState.ReadyToInstall -> {
                 if (availableInfo != null && !state.matchesRelease(availableInfo)) return
-                _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
+                _uiEvents.trySend(
+                    DownloadUiEvent.LaunchApkInstaller(
+                        apkUri = state.apkUri,
+                        downloadId = state.downloadId,
+                        releaseTag = state.releaseTag
+                    )
+                )
             }
             is ApkDownloadState.PermissionRequired -> {
                 if (availableInfo != null && !state.matchesRelease(availableInfo)) return
@@ -636,7 +746,13 @@ class DownloadViewModel internal constructor(
                         apkUri = state.apkUri,
                         localFilePath = state.localFilePath
                     )
-                    _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
+                    _uiEvents.trySend(
+                        DownloadUiEvent.LaunchApkInstaller(
+                            apkUri = state.apkUri,
+                            downloadId = state.downloadId,
+                            releaseTag = state.releaseTag
+                        )
+                    )
                 } else {
                     _uiEvents.trySend(DownloadUiEvent.OpenUnknownSourcesSettings)
                 }
@@ -669,24 +785,39 @@ class DownloadViewModel internal constructor(
                 apkUri = state.apkUri,
                 localFilePath = state.localFilePath
             )
-            _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
+            _uiEvents.trySend(
+                DownloadUiEvent.LaunchApkInstaller(
+                    apkUri = state.apkUri,
+                    downloadId = state.downloadId,
+                    releaseTag = state.releaseTag
+                )
+            )
         }
     }
 
     fun refreshXLoginState() {
+        val capturedGeneration = xAuthGeneration.get()
         viewModelScope.launch {
-            _isXLoggedIn.value = withContext(ioDispatcher) {
-                cookieGateway.hasValidXCookies()
+            val valid = withContext(ioDispatcher) {
+                cookieMutationMutex.withLock {
+                    cookieGateway.hasValidXCookies()
+                }
+            }
+            if (xAuthGeneration.get() == capturedGeneration) {
+                _isXLoggedIn.value = valid
             }
         }
     }
 
     fun logoutXAccount() {
+        xAuthGeneration.incrementAndGet()
+        _isXLoggedIn.value = false
         viewModelScope.launch {
             withContext(ioDispatcher) {
-                cookieGateway.clearXCookies()
+                cookieMutationMutex.withLock {
+                    cookieGateway.clearXCookies()
+                }
             }
-            _isXLoggedIn.value = false
         }
     }
 }

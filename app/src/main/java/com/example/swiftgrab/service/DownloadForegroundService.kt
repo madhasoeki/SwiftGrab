@@ -90,7 +90,6 @@ class DownloadForegroundService : Service() {
             app = application as SwiftGrabApp,
             repository = repository,
             notifications = notifications,
-            serviceScope = serviceScope,
             activeJobs = activeJobs,
             activeMetadataJobs = activeMetadataJobs,
             pausedTaskIds = pausedTaskIds,
@@ -202,20 +201,25 @@ class DownloadForegroundService : Service() {
                     try {
                         serviceReadyDeferred.await()
                         if (!taskId.isNullOrBlank()) {
-                            notifications.cancelPausedNotification(taskId)
-                            val existing = repository.getTask(taskId)
-                            if (existing != null) {
-                                if (preFetchedTitle != null || preFetchedThumb != null || preFetchedDuration > 0L) {
-                                    repository.updateMetadata(
-                                        id = taskId,
-                                        title = preFetchedTitle ?: existing.title,
-                                        thumbnailUrl = preFetchedThumb ?: existing.thumbnailUrl,
-                                        durationSeconds = if (preFetchedDuration > 0L) preFetchedDuration else existing.durationSeconds,
-                                        formatLabel = existing.formatLabel
-                                    )
+                            taskMutex(taskId).withLock {
+                                pausedTaskIds.remove(taskId)
+                                canceledTaskIds.remove(taskId)
+                                DownloadFileManager.clearTaskCanceled(taskId)
+                                notifications.cancelPausedNotification(taskId)
+                                val existing = repository.getTask(taskId)
+                                if (existing != null) {
+                                    if (preFetchedTitle != null || preFetchedThumb != null || preFetchedDuration > 0L) {
+                                        repository.updateMetadata(
+                                            id = taskId,
+                                            title = preFetchedTitle ?: existing.title,
+                                            thumbnailUrl = preFetchedThumb ?: existing.thumbnailUrl,
+                                            durationSeconds = if (preFetchedDuration > 0L) preFetchedDuration else existing.durationSeconds,
+                                            formatLabel = existing.formatLabel
+                                        )
+                                    }
+                                    repository.updateStatus(taskId, DownloadStatus.QUEUED)
+                                    slotTrigger.tryEmit(Unit)
                                 }
-                                repository.updateStatus(taskId, DownloadStatus.QUEUED)
-                                slotTrigger.tryEmit(Unit)
                             }
                         } else if (!url.isNullOrBlank()) {
                             repository.createTask(
@@ -278,10 +282,11 @@ class DownloadForegroundService : Service() {
                 combine(
                     repository.observeTasksByStatusesAsc(listOf(DownloadStatus.QUEUED)),
                     slotTrigger.onStart { emit(Unit) }
-                ) { queuedTasks, _ -> queuedTasks }
-                    .collectLatest { queuedTasks ->
+                ) { _, _ -> Unit }
+                    .collectLatest {
                         if (isDestroying) return@collectLatest
-                        for (task in queuedTasks) {
+                        val freshQueuedTasks = repository.getTasksByStatus(DownloadStatus.QUEUED)
+                        for (task in freshQueuedTasks) {
                             if (activeJobs.size >= MAX_CONCURRENT_DOWNLOADS) {
                                 break
                             }
@@ -334,9 +339,7 @@ class DownloadForegroundService : Service() {
                         Log.e(TAG, "Error destroying process on pause: $taskId", e)
                     }
                     val job = activeJobs[taskId]
-                    try {
-                        job?.cancelAndJoin()
-                    } catch (_: CancellationException) {}
+                    job?.cancelAndJoin()
                     if (job != null) {
                         activeJobs.remove(taskId, job)
                     }
@@ -404,9 +407,7 @@ class DownloadForegroundService : Service() {
                         Log.e(TAG, "Error destroying process on cancel: $taskId", e)
                     }
                     val job = activeJobs[taskId]
-                    try {
-                        job?.cancelAndJoin()
-                    } catch (_: CancellationException) {}
+                    job?.cancelAndJoin()
                     if (job != null) {
                         activeJobs.remove(taskId, job)
                     }
@@ -432,11 +433,11 @@ class DownloadForegroundService : Service() {
         serviceScope.launch {
             serviceReadyDeferred.await()
             if (pendingCommandCount.get() > 0 || activeJobs.isNotEmpty()) return@launch
+            val capturedStartId = latestStartId
             val queued = repository.getTasksByStatus(DownloadStatus.QUEUED)
-            if (queued.isEmpty() && activeJobs.isEmpty() && pendingCommandCount.get() == 0) {
-                val capturedStartId = latestStartId
+            if (queued.isEmpty() && activeJobs.isEmpty() && pendingCommandCount.get() == 0 && latestStartId == capturedStartId) {
                 withContext(Dispatchers.Main.immediate) {
-                    if (pendingCommandCount.get() == 0 && activeJobs.isEmpty()) {
+                    if (pendingCommandCount.get() == 0 && activeJobs.isEmpty() && latestStartId == capturedStartId) {
                         val stopped = if (capturedStartId > 0) {
                             stopSelfResult(capturedStartId)
                         } else {
@@ -463,8 +464,9 @@ class DownloadForegroundService : Service() {
 
         val activeSnapshot = activeJobs.entries.toList()
         val activeIds = activeSnapshot.map { it.key }
+        val activeJobList = activeSnapshot.map { it.value }
         activeIds.forEach { pausedTaskIds.add(it) }
-        activeSnapshot.forEach { (_, job) -> job.cancel() }
+        activeJobList.forEach { it.cancel() }
         activeJobs.clear()
 
         val metadataIds = activeMetadataJobs.keys.toList()
@@ -478,7 +480,16 @@ class DownloadForegroundService : Service() {
 
         val app = application as? SwiftGrabApp
         if (activeIds.isNotEmpty()) {
-            app?.pauseInterruptedDownloadsAsync(activeIds)
+            app?.pauseInterruptedDownloadsAsync(
+                taskIds = activeIds,
+                interruptedJobs = activeJobList,
+                onTaskReconciled = { reconciledId ->
+                    val task = repository.getTask(reconciledId)
+                    if (task != null && task.status == DownloadStatus.PAUSED) {
+                        notifications.updatePausedNotification(reconciledId, task.title, task.progress)
+                    }
+                }
+            )
         }
         metadataIds.forEach { taskId ->
             app?.destroyProcessAsync(metadataProcessId(taskId))
@@ -574,7 +585,7 @@ class DownloadForegroundService : Service() {
             title: String? = null,
             thumbnailUrl: String? = null,
             durationSeconds: Long = 0L
-        ) {
+        ): Boolean {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = ACTION_START_DOWNLOAD
                 putExtra(EXTRA_URL, url)
@@ -593,36 +604,36 @@ class DownloadForegroundService : Service() {
                     putExtra(EXTRA_DURATION_SECONDS, durationSeconds)
                 }
             }
-            startForegroundServiceSafely(context, intent)
+            return startForegroundServiceSafely(context, intent)
         }
 
-        fun startDownload(context: Context, url: String, audioOnly: Boolean = false, taskId: String? = null) {
+        fun startDownload(context: Context, url: String, audioOnly: Boolean = false, taskId: String? = null): Boolean {
             val preset = if (audioOnly) DownloadPreset.AUDIO_ONLY else DownloadPreset.BEST_VIDEO
-            startDownload(context = context, url = url, preset = preset, taskId = taskId)
+            return startDownload(context = context, url = url, preset = preset, taskId = taskId)
         }
 
-        fun pause(context: Context, taskId: String) {
+        fun pause(context: Context, taskId: String): Boolean {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = DownloadActionReceiver.ACTION_PAUSE
                 putExtra(DownloadActionReceiver.EXTRA_TASK_ID, taskId)
             }
-            startForegroundServiceSafely(context, intent)
+            return startForegroundServiceSafely(context, intent)
         }
 
-        fun resume(context: Context, taskId: String) {
+        fun resume(context: Context, taskId: String): Boolean {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = DownloadActionReceiver.ACTION_RESUME
                 putExtra(DownloadActionReceiver.EXTRA_TASK_ID, taskId)
             }
-            startForegroundServiceSafely(context, intent)
+            return startForegroundServiceSafely(context, intent)
         }
 
-        fun cancel(context: Context, taskId: String) {
+        fun cancel(context: Context, taskId: String): Boolean {
             val intent = Intent(context, DownloadForegroundService::class.java).apply {
                 action = DownloadActionReceiver.ACTION_CANCEL
                 putExtra(DownloadActionReceiver.EXTRA_TASK_ID, taskId)
             }
-            startForegroundServiceSafely(context, intent)
+            return startForegroundServiceSafely(context, intent)
         }
     }
 }

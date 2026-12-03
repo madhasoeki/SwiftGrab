@@ -156,12 +156,14 @@ fun ClipboardSuggestionBanner(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     // Action buttons (48dp touch target)
+                    val isActionEnabled = !url.isNullOrBlank()
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Button(
                             onClick = { onDownloadVideo(renderUrl) },
+                            enabled = isActionEnabled,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -188,6 +190,7 @@ fun ClipboardSuggestionBanner(
 
                         FilledTonalButton(
                             onClick = { onDownloadAudio(renderUrl) },
+                            enabled = isActionEnabled,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,

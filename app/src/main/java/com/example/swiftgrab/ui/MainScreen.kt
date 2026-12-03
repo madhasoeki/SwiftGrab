@@ -119,24 +119,7 @@ fun MainRoute(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            coroutineScope.launch {
-                val display = viewModel.setStorageDirFromUri(uri)
-                if (display != null) {
-                    Toast.makeText(
-                        context,
-                        resources.getString(R.string.toast_storage_dir_updated, display),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    viewModel.executePendingLegacyStorageDownload()
-                } else {
-                    Toast.makeText(
-                        context,
-                        resources.getString(R.string.toast_storage_dir_error),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    viewModel.clearPendingLegacyStorageDownload()
-                }
-            }
+            viewModel.completeLegacyStoragePicker(uri)
         } else {
             Toast.makeText(
                 context,
@@ -160,6 +143,13 @@ fun MainRoute(
             ).show()
             legacySafPickerLauncher.launch(null)
         }
+    }
+
+    val unacknowledgedPermissionPrompt by viewModel.unacknowledgedLegacyPermissionRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(unacknowledgedPermissionPrompt, legacyStoragePermissionLauncher) {
+        val prompt = unacknowledgedPermissionPrompt ?: return@LaunchedEffect
+        viewModel.acknowledgeLegacyStoragePermissionPrompt(prompt.requestId)
+        legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 
     val settingsFolderPickerLauncher = rememberLauncherForActivityResult(
@@ -189,10 +179,16 @@ fun MainRoute(
         viewModel.uiEvents.collect { event ->
             when (event) {
                 is DownloadUiEvent.RequestLegacyStoragePermission -> {
-                    legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    val prompt = viewModel.unacknowledgedLegacyPermissionRequest.value
+                    if (prompt != null) {
+                        viewModel.acknowledgeLegacyStoragePermissionPrompt(prompt.requestId)
+                        legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
                 }
                 is DownloadUiEvent.LaunchApkInstaller -> {
-                    if (!AppUpdateManager.launchApkInstaller(context, event.apkUri)) {
+                    if (viewModel.canLaunchApkInstaller(event.downloadId, event.releaseTag) &&
+                        !AppUpdateManager.launchApkInstaller(context, event.apkUri)
+                    ) {
                         Toast.makeText(
                             context,
                             resources.getString(R.string.toast_update_installer_failed),
@@ -211,6 +207,14 @@ fun MainRoute(
                 }
                 is DownloadUiEvent.OpenReleasePage -> {
                     AppUpdateManager.openReleasePage(context, event.url)
+                }
+                is DownloadUiEvent.ShowToast -> {
+                    val msg = if (event.formatArg != null) {
+                        resources.getString(event.messageRes, event.formatArg)
+                    } else {
+                        resources.getString(event.messageRes)
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         }

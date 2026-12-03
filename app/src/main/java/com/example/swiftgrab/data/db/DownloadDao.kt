@@ -81,6 +81,22 @@ interface DownloadDao {
     @Query(
         """
         UPDATE download_tasks
+        SET status = :downloadingStatus,
+            errorMessage = NULL,
+            updatedAt = :updatedAt
+        WHERE id = :id AND status = :queuedStatus
+        """
+    )
+    suspend fun claimQueuedTask(
+        id: String,
+        queuedStatus: DownloadStatus = DownloadStatus.QUEUED,
+        downloadingStatus: DownloadStatus = DownloadStatus.DOWNLOADING,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
         SET status = :status,
             errorMessage = :errorMessage,
             updatedAt = :updatedAt

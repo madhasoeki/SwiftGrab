@@ -16,9 +16,13 @@ internal object DownloadErrorSanitizer {
             .filter { it.isNotEmpty() && !it.startsWith("[debug]", ignoreCase = true) }
             .toList()
 
+        if (lines.isEmpty()) {
+            return "Download failed"
+        }
+
         val errorLine = lines.lastOrNull { it.contains("ERROR:", ignoreCase = true) }
             ?: lines.lastOrNull()
-            ?: raw
+            ?: return "Download failed"
 
         val cleaned = errorLine.replace(ERROR_PREFIX_REGEX, "").trim()
         val candidate = cleaned.ifBlank { raw }

@@ -1,5 +1,6 @@
 package com.example.swiftgrab.util
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,7 +19,8 @@ class UrlValidatorSecurityTest {
             "https://[ff02::1]/multicast",
             "https://[::ffff:127.0.0.1]/mapped",
             "https://[::ffff:192.168.1.10]/mapped-lan",
-            "https://[64:ff9b::10.0.0.1]/nat64"
+            "https://[64:ff9b::10.0.0.1]/nat64",
+            "https://2001:4860:4860::8888/watch"
         )
         blockedIpv6.forEach { url ->
             assertFalse("Expected blocked IPv6 URL: $url", UrlValidator.isValidWebUrl(url))
@@ -31,6 +33,7 @@ class UrlValidatorSecurityTest {
         val blocked = listOf(
             "http://127.1/secret",
             "http://0177.0.0.1/secret",
+            "http://127.0.0.08/secret",
             "http://0x7f.0.0.1/secret",
             "http://2130706433/secret",
             "https://100.64.0.1/cgnat",
@@ -50,5 +53,10 @@ class UrlValidatorSecurityTest {
 
         assertTrue(UrlValidator.isValidWebUrl("https://[2001:4860:4860::8888]/watch?v=1"))
         assertTrue(UrlValidator.isValidWebUrl("https://WWW.YouTube.com/watch?v=abc"))
+        assertTrue(UrlValidator.isValidWebUrl("https://media.example/video.mp4?label=blob:clip"))
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc",
+            UrlValidator.extractUrl("See metadata:https://www.youtube.com/watch?v=abc")
+        )
     }
 }

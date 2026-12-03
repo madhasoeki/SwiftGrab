@@ -130,7 +130,12 @@ androidComponents {
                 it.filterType == FilterConfiguration.FilterType.ABI
             }
             val offset = abiFilter?.identifier?.let { abiVersionOffsets[it] } ?: 0
-            output.versionCode.set(baseVersionCode * 10 + offset)
+            val versionCodeValue = if (hasValidReleaseKeystore) {
+                baseVersionCode * 10 + offset
+            } else {
+                baseVersionCode
+            }
+            output.versionCode.set(versionCodeValue)
         }
     }
 }

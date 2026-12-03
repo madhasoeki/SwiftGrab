@@ -28,6 +28,7 @@ internal object StagingDirectoryManager {
         "part", "aria2", "ytdl", "temp", "tmp", "webp", "jpg", "jpeg", "png",
         "vtt", "srt", "ass", "lrc", "description"
     )
+    private val PART_SUFFIX_REGEX = Regex("""\.part\d+$""")
 
     fun getTaskLock(taskId: String): Any =
         taskLocks[(taskId.hashCode() and 0x7FFF_FFFF) % taskLocks.size]
@@ -140,9 +141,13 @@ internal object StagingDirectoryManager {
         if (!stagingDir.exists()) return null
         val candidates = stagingDir.listFiles { file ->
             if (!file.isFile || file.length() <= 0L) return@listFiles false
-            val lowerName = file.name.lowercase(Locale.ROOT)
+            val fileName = file.name
+            if (fileName.startsWith(".")) return@listFiles false
+            val lowerName = fileName.lowercase(Locale.ROOT)
             val ext = file.extension.lowercase(Locale.ROOT)
-            !lowerName.contains(".part") &&
+            !lowerName.endsWith(".part") &&
+                !lowerName.contains(".part-frag") &&
+                !PART_SUFFIX_REGEX.containsMatchIn(lowerName) &&
                 !lowerName.endsWith(".info.json") &&
                 ext !in IGNORED_EXTENSIONS
         } ?: return null

@@ -59,8 +59,8 @@ jobs:
             TAG="v${VERSION_NAME}"
           fi
 
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::Invalid release tag format: '$TAG'. Expected vX.Y.Z (e.g. v0.0.7)."
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format: '$TAG'. Expected vX.Y.Z (e.g. v0.0.7 or v0.0.7-rc.1)."
             exit 1
           fi
 

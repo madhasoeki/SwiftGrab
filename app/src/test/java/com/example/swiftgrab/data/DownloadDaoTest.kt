@@ -145,4 +145,30 @@ class DownloadDaoTest {
         val remaining = dao.observeAllTasks().first()
         assertEquals(listOf("queued-1"), remaining.map { it.id })
     }
+
+    @Test
+    fun `claimQueuedTask atomically transitions QUEUED to DOWNLOADING and rejects non-queued states`() = runBlocking {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "claim-queued",
+                url = "https://youtube.com/watch?v=q2",
+                title = "Queued Task",
+                status = DownloadStatus.QUEUED
+            )
+        )
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "claim-paused",
+                url = "https://youtube.com/watch?v=p2",
+                title = "Paused Task",
+                status = DownloadStatus.PAUSED
+            )
+        )
+
+        assertEquals(1, dao.claimQueuedTask("claim-queued"))
+        assertEquals(DownloadStatus.DOWNLOADING, dao.getTaskById("claim-queued")?.status)
+        // Second claim on the same now-DOWNLOADING task must affect 0 rows
+        assertEquals(0, dao.claimQueuedTask("claim-queued"))
+        assertEquals(0, dao.claimQueuedTask("claim-paused"))
+    }
 }

@@ -79,7 +79,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.swiftgrab.R
 import com.example.swiftgrab.data.cookies.CookieStorageManager
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -103,12 +106,17 @@ fun XLoginDialog(
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var webProgress by remember { mutableFloatStateOf(0f) }
     var isAuthDetected by rememberSaveable { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
 
     val handleDismiss = {
         if (!isAlreadyLoggedIn) {
             runCatching {
-                CookieManager.getInstance().removeAllCookies(null)
-                CookieManager.getInstance().flush()
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies {
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        runCatching { cm.flush() }
+                    }
+                }
             }
         }
         onDismiss()
@@ -192,9 +200,10 @@ fun XLoginDialog(
                         },
                         actions = {
                             Button(
+                                enabled = !isSaving,
                                 onClick = {
+                                    if (isSaving) return@Button
                                     val cm = CookieManager.getInstance()
-                                    cm.flush()
                                     val xCookies = cm.getCookie("https://x.com") ?: ""
                                     val twitterCookies = cm.getCookie("https://twitter.com") ?: ""
                                     val merged = mergeCookieHeadersWithPrecedence(
@@ -203,23 +212,28 @@ fun XLoginDialog(
                                     )
 
                                     if (CookieStorageManager.containsAuthTokens(merged)) {
+                                        isSaving = true
+                                        val appContext = context.applicationContext
                                         coroutineScope.launch {
-                                            val saved = withContext(Dispatchers.IO) {
-                                                CookieStorageManager.saveXCookies(context, merged)
+                                            val saved = withContext(NonCancellable + Dispatchers.IO) {
+                                                CookieStorageManager.saveXCookies(appContext, merged)
                                             }
-                                            if (saved) {
-                                                Toast.makeText(
-                                                    context,
-                                                    resources.getString(R.string.x_login_success),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                                onLoginSuccess()
-                                            } else {
-                                                Toast.makeText(
-                                                    context,
-                                                    resources.getString(R.string.x_login_missing_auth),
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
+                                            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                                                isSaving = false
+                                                if (saved) {
+                                                    Toast.makeText(
+                                                        appContext,
+                                                        resources.getString(R.string.x_login_success),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                    onLoginSuccess()
+                                                } else {
+                                                    Toast.makeText(
+                                                        appContext,
+                                                        resources.getString(R.string.x_login_save_failed),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
                                             }
                                         }
                                     } else {
@@ -400,10 +414,13 @@ fun XLoginDialog(
                                     }
 
                                     private fun checkCookiesForAuth() {
-                                        val xCookies = cookieManager.getCookie("https://x.com")
-                                        if (CookieStorageManager.containsAuthTokens(xCookies)) {
-                                            isAuthDetected = true
-                                        }
+                                        val xCookies = cookieManager.getCookie("https://x.com") ?: ""
+                                        val twitterCookies = cookieManager.getCookie("https://twitter.com") ?: ""
+                                        val merged = mergeCookieHeadersWithPrecedence(
+                                            primaryHeader = xCookies,
+                                            fallbackHeader = twitterCookies
+                                        )
+                                        isAuthDetected = CookieStorageManager.containsAuthTokens(merged)
                                     }
                                 }
 

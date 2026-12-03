@@ -154,6 +154,9 @@ class DownloadRepository(
         )
     }
 
+    suspend fun claimQueuedTask(id: String): Boolean =
+        downloadDao.claimQueuedTask(id) > 0
+
     suspend fun updateStatus(id: String, status: DownloadStatus, errorMessage: String? = null) {
         val pendingLive = if (status != DownloadStatus.DOWNLOADING) consumeLiveProgress(id) else null
         val shouldFlush = pendingLive != null &&

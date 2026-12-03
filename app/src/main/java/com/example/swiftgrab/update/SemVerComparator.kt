@@ -68,7 +68,13 @@ internal object SemVerComparator {
         for ((index, segment) in segments.withIndex()) {
             val digits = segment.takeWhile { it.isDigit() }
             val remainder = segment.substring(digits.length)
-            if (digits.isEmpty()) return null
+            if (digits.isEmpty()) {
+                if (index >= 3 && index == segments.lastIndex && dashIdx < 0 && segment.isNotBlank()) {
+                    inlinePre = segment
+                    break
+                }
+                return null
+            }
             if (remainder.isNotEmpty()) {
                 if (index == segments.lastIndex && dashIdx < 0) {
                     inlinePre = remainder

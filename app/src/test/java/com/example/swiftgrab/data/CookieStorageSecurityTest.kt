@@ -53,4 +53,17 @@ class CookieStorageSecurityTest {
         assertFalse(CookieStorageManager.isXDomain("file://x.com/cookies.txt"))
         assertFalse(CookieStorageManager.isXDomain("https://x.com@evil.example/status/1"))
     }
+
+    @Test
+    fun `clearXCookies removes abandoned temporary cookie file alongside final file`() {
+        val cookiesDir = java.io.File(context.filesDir, "cookies").apply { mkdirs() }
+        val tmpFile = java.io.File(cookiesDir, "x_cookies.txt.tmp").apply {
+            writeText("stale-temp-cookie-payload")
+        }
+        assertTrue(tmpFile.exists())
+
+        CookieStorageManager.clearXCookies(context)
+        assertFalse(tmpFile.exists())
+        assertFalse(CookieStorageManager.hasValidXCookies(context))
+    }
 }

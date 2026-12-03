@@ -31,6 +31,7 @@ internal object GitHubReleaseParser {
     private val ABI_MARKER_PATTERNS: Map<String, Regex> = KNOWN_ABI_MARKERS.associateWith { marker ->
         Regex("(^|[-_.])${Regex.escape(marker)}($|[-_.])")
     }
+    private val UNIVERSAL_MARKER_PATTERN = Regex("(^|[-_.])universal($|[-_.])")
     private val CHECKSUM_LINE_REGEX = Regex("""^([a-fA-F0-9]{64})\s+\*?(.+)$""")
 
     fun evaluateReleasePayload(
@@ -141,6 +142,9 @@ internal object GitHubReleaseParser {
 
     fun detectAbiInAssetName(fileName: String): String? {
         val stem = fileName.substringBeforeLast('.', fileName).lowercase(Locale.US)
+        if (UNIVERSAL_MARKER_PATTERN.containsMatchIn(stem)) {
+            return null
+        }
         return KNOWN_ABI_MARKERS.firstOrNull { marker ->
             ABI_MARKER_PATTERNS[marker]?.containsMatchIn(stem) == true
         }

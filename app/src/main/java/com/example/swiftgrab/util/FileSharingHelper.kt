@@ -20,6 +20,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 
 object FileSharingHelper {
 
@@ -32,7 +33,7 @@ object FileSharingHelper {
     suspend fun openFileAsync(context: Context, filePath: String) {
         val toastContext = context.applicationContext ?: context
         if (filePath.startsWith("content://", ignoreCase = true)) {
-            openContentUri(context, toastContext, filePath)
+            openContentUriAsync(context, toastContext, filePath)
             return
         }
 
@@ -67,7 +68,7 @@ object FileSharingHelper {
     suspend fun shareFileAsync(context: Context, filePath: String) {
         val toastContext = context.applicationContext ?: context
         if (filePath.startsWith("content://", ignoreCase = true)) {
-            shareContentUri(context, toastContext, filePath)
+            shareContentUriAsync(context, toastContext, filePath)
             return
         }
 
@@ -104,53 +105,73 @@ object FileSharingHelper {
         }
     }
 
-    private fun openContentUri(context: Context, toastContext: Context, filePath: String) {
-        try {
-            val uri = filePath.toUri()
-            val mimeType = resolveContentUriMimeType(context, uri)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                if (context !is Activity) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+    private suspend fun openContentUriAsync(context: Context, toastContext: Context, filePath: String) {
+        val prepared = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = filePath.toUri()
+                val mimeType = resolveContentUriMimeType(context, uri)
+                uri to mimeType
             }
-            context.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(toastContext, R.string.toast_no_app_to_open_file, Toast.LENGTH_SHORT).show()
-        } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException opening content URI: ${e.message}")
-            Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error opening content URI: ${e.message}")
+        }
+        prepared.onSuccess { (uri, mimeType) ->
+            try {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(intent)
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(toastContext, R.string.toast_no_app_to_open_file, Toast.LENGTH_SHORT).show()
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SecurityException opening content URI: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error opening content URI: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Error resolving content URI for open: ${e.message}")
             Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun shareContentUri(context: Context, toastContext: Context, filePath: String) {
-        try {
-            val uri = filePath.toUri()
-            val mimeType = resolveContentUriMimeType(context, uri)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = mimeType
-                putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newRawUri(null, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private suspend fun shareContentUriAsync(context: Context, toastContext: Context, filePath: String) {
+        val prepared = withContext(Dispatchers.IO) {
+            runCatching {
+                val uri = filePath.toUri()
+                val mimeType = resolveContentUriMimeType(context, uri)
+                uri to mimeType
             }
-            val chooser = Intent.createChooser(
-                shareIntent,
-                context.getString(R.string.share_chooser_title)
-            ).apply {
-                if (context !is Activity) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        prepared.onSuccess { (uri, mimeType) ->
+            try {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newRawUri(null, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                val chooser = Intent.createChooser(
+                    shareIntent,
+                    context.getString(R.string.share_chooser_title)
+                ).apply {
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(chooser)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SecurityException sharing content URI: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error sharing content URI: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
             }
-            context.startActivity(chooser)
-        } catch (e: SecurityException) {
-            Log.w(TAG, "SecurityException sharing content URI: ${e.message}")
-            Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error sharing content URI: ${e.message}")
+        }.onFailure { e ->
+            Log.w(TAG, "Error resolving content URI for share: ${e.message}")
             Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
         }
     }
@@ -220,15 +241,20 @@ object FileSharingHelper {
                 val cacheFileName = buildStableCacheFileName(file)
                 val cacheCopy = File(shareCacheDir, cacheFileName)
                 if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
-                    val tempCopy = File(shareCacheDir, "$cacheFileName.tmp")
-                    FileInputStream(file).use { input ->
-                        FileOutputStream(tempCopy).use { output ->
-                            input.copyTo(output)
+                    val tempCopy = File(shareCacheDir, "$cacheFileName.${UUID.randomUUID()}.tmp")
+                    try {
+                        FileInputStream(file).use { input ->
+                            FileOutputStream(tempCopy).use { output ->
+                                input.copyTo(output)
+                            }
                         }
-                    }
-                    if (!tempCopy.renameTo(cacheCopy)) {
-                        tempCopy.copyTo(cacheCopy, overwrite = true)
-                        tempCopy.delete()
+                        if (!tempCopy.renameTo(cacheCopy)) {
+                            if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
+                                tempCopy.copyTo(cacheCopy, overwrite = true)
+                            }
+                        }
+                    } finally {
+                        runCatching { tempCopy.delete() }
                     }
                 }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheCopy)

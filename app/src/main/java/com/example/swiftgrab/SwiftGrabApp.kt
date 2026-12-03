@@ -88,11 +88,18 @@ class SwiftGrabApp : Application() {
         }
     }
 
-    internal fun pauseInterruptedDownloadsAsync(taskIds: List<String>) {
+    internal fun pauseInterruptedDownloadsAsync(
+        taskIds: List<String>,
+        interruptedJobs: List<Job> = emptyList(),
+        onTaskReconciled: (suspend (String) -> Unit)? = null
+    ) {
         if (taskIds.isEmpty()) return
         val previousJob = pendingDestroyCleanupJob.get()
         val job = appScope.launch {
             previousJob?.join()
+            interruptedJobs.forEach { interruptedJob ->
+                runCatching { interruptedJob.join() }
+            }
             for (taskId in taskIds) {
                 try {
                     YoutubeDL.getInstance().destroyProcessById(taskId)
@@ -103,6 +110,7 @@ class SwiftGrabApp : Application() {
                 }
                 try {
                     repository.reconcileInterruptedDownload(taskId)
+                    onTaskReconciled?.invoke(taskId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {

@@ -46,10 +46,11 @@ object DownloadProgressParser {
     ): ParsedProgress {
         val progressLine = isProgressLine(rawLine)
         val parsedPercent = if (progressLine) parsePercentOrNull(rawLine) else null
+        val hasFreshProgress = parsedPercent != null || callbackProgress >= 0f
 
         var progress = when {
-            callbackProgress >= 0f -> callbackProgress
             parsedPercent != null -> parsedPercent
+            callbackProgress >= 0f -> callbackProgress
             else -> lastKnownProgress
         }
         if (progress < 0f) progress = 0f
@@ -67,7 +68,9 @@ object DownloadProgressParser {
             totalBytes = lastKnownTotalBytes
         }
         if (downloadedBytes <= 0L) {
-            if (totalBytes > 0L && progress > 0f) {
+            if (!hasFreshProgress && lastKnownDownloadedBytes > 0L) {
+                downloadedBytes = lastKnownDownloadedBytes
+            } else if (totalBytes > 0L && progress > 0f) {
                 downloadedBytes = (totalBytes * (progress / 100f)).toLong()
             } else if (lastKnownDownloadedBytes > 0L) {
                 downloadedBytes = lastKnownDownloadedBytes

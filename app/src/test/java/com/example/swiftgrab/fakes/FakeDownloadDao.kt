@@ -87,6 +87,24 @@ class FakeDownloadDao : DownloadDao {
         )
     }
 
+    override suspend fun claimQueuedTask(
+        id: String,
+        queuedStatus: DownloadStatus,
+        downloadingStatus: DownloadStatus,
+        updatedAt: Long
+    ): Int {
+        val current = tasks.value[id] ?: return 0
+        if (current.status != queuedStatus) return 0
+        tasks.value = tasks.value + (
+            id to current.copy(
+                status = downloadingStatus,
+                errorMessage = null,
+                updatedAt = updatedAt
+            )
+        )
+        return 1
+    }
+
     override suspend fun updateStatus(
         id: String,
         status: DownloadStatus,

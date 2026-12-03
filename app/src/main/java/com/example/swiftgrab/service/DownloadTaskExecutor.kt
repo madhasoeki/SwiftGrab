@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -32,7 +34,6 @@ internal class DownloadTaskExecutor(
     private val app: SwiftGrabApp,
     private val repository: DownloadRepository,
     private val notifications: DownloadNotificationManager,
-    private val serviceScope: CoroutineScope,
     private val activeJobs: ConcurrentHashMap<String, Job>,
     private val activeMetadataJobs: ConcurrentHashMap<String, Job>,
     private val pausedTaskIds: MutableSet<String>,
@@ -44,23 +45,9 @@ internal class DownloadTaskExecutor(
 
     suspend fun execute(task: DownloadTaskEntity, currentJob: Job) {
         val taskId = task.id
-        Log.i(TAG, "Starting download execution for task: $taskId (url: ${task.url})")
-
-        val stagingDir = DownloadFileManager.getStagingDir(app, taskId)
-        val sourceCookiesFile = if (CookieStorageManager.isXDomain(task.url)) {
-            CookieStorageManager.getXCookiesFile(app)
-        } else {
-            null
-        }
-        val taskCookiesFile = copyCookiesForTask(sourceCookiesFile, stagingDir)
-        val preset = DownloadPreset.fromTask(task.formatLabel, task.audioOnly, task.presetName)
-        val request = DownloadRequestBuilder.build(
-            url = task.url,
-            outputDir = stagingDir,
-            preset = preset,
-            cookiesFile = taskCookiesFile
-        )
-        val throttler = throttlers.getOrPut(taskId) { UpdateThrottler(minIntervalMs = 250L) }
+        val taskScope = CoroutineScope(SupervisorJob(currentJob) + Dispatchers.IO)
+        var taskCookiesFile: File? = null
+        var metadataJob: Job? = null
 
         val execState = ExecutionState(
             progress = task.progress,
@@ -73,14 +60,35 @@ internal class DownloadTaskExecutor(
             durationSeconds = task.durationSeconds,
             hasExtractorTitle = task.title.isNotBlank() && task.title != task.url
         )
-        var metadataJob: Job? = null
 
+        var claimed = false
         try {
             if (pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId) || !currentCoroutineContext().isActive) {
                 throw CancellationException("Download paused/canceled before execution")
             }
 
-            repository.updateStatus(taskId, DownloadStatus.DOWNLOADING)
+            if (!repository.claimQueuedTask(taskId)) {
+                Log.d(TAG, "Skipping task $taskId: no longer QUEUED when claimed")
+                return
+            }
+            claimed = true
+            Log.i(TAG, "Starting download execution for task: $taskId (url: ${task.url})")
+
+            val stagingDir = DownloadFileManager.getStagingDir(app, taskId)
+            val sourceCookiesFile = if (CookieStorageManager.isXDomain(task.url)) {
+                CookieStorageManager.getXCookiesFile(app)
+            } else {
+                null
+            }
+            taskCookiesFile = copyCookiesForTask(sourceCookiesFile, taskId)
+            val preset = DownloadPreset.fromTask(task.formatLabel, task.audioOnly, task.presetName)
+            val request = DownloadRequestBuilder.build(
+                url = task.url,
+                outputDir = stagingDir,
+                preset = preset,
+                cookiesFile = taskCookiesFile
+            )
+            val throttler = throttlers.getOrPut(taskId) { UpdateThrottler(minIntervalMs = 250L) }
 
             val engineResult = app.awaitEngineReady()
             if (engineResult.isFailure) {
@@ -94,7 +102,7 @@ internal class DownloadTaskExecutor(
                 throw IllegalStateException("Download engine failed to initialize: $err")
             }
 
-            metadataJob = launchMetadataFetchIfNeeded(task, taskCookiesFile, execState)
+            metadataJob = launchMetadataFetchIfNeeded(taskScope, task, taskCookiesFile, execState)
 
             withContext(Dispatchers.IO) {
                 currentCoroutineContext().ensureActive()
@@ -118,7 +126,7 @@ internal class DownloadTaskExecutor(
                     if (parsed.totalBytes > 0L) execState.totalBytes = parsed.totalBytes
                     if (parsed.downloadedBytes > 0L) execState.downloadedBytes = parsed.downloadedBytes
 
-                    maybeExtractFallbackTitle(taskId, task.formatLabel, line, execState)
+                    maybeExtractFallbackTitle(taskScope, taskId, task.formatLabel, line, execState)
 
                     if (throttler.shouldUpdate()) {
                         if (pausedTaskIds.contains(taskId) || canceledTaskIds.contains(taskId)) {
@@ -193,18 +201,24 @@ internal class DownloadTaskExecutor(
             notifications.showCompletedNotification(taskId, execState.title, finalPath, finalSize)
             Log.i(TAG, "Download completed for task: $taskId -> $finalPath")
         } catch (t: Throwable) {
-            handleDownloadError(task, execState.title, t, execState.progress)
+            if (claimed || t is CancellationException) {
+                handleDownloadError(task, execState.title, t, execState.progress, claimed)
+            } else {
+                Log.e(TAG, "Task $taskId aborted before claiming", t)
+            }
         } finally {
             runCatching { taskCookiesFile?.delete() }
             if (metadataJob != null) {
                 activeMetadataJobs.remove(taskId, metadataJob)
                 metadataJob.cancel()
             }
+            taskScope.cancel()
             onTaskFinished(taskId, currentJob)
         }
     }
 
     private fun launchMetadataFetchIfNeeded(
+        taskScope: CoroutineScope,
         task: DownloadTaskEntity,
         taskCookiesFile: File?,
         execState: ExecutionState
@@ -216,7 +230,7 @@ internal class DownloadTaskExecutor(
             task.title == task.url
         if (!needsMetadata) return null
 
-        return serviceScope.launch(Dispatchers.IO) {
+        return taskScope.launch {
             val meta = withTimeoutOrNull(METADATA_FETCH_TIMEOUT_MS) {
                 MediaMetadataExtractor.fetch(
                     app = app,
@@ -276,6 +290,7 @@ internal class DownloadTaskExecutor(
     }
 
     private fun maybeExtractFallbackTitle(
+        taskScope: CoroutineScope,
         taskId: String,
         formatLabel: String,
         line: String,
@@ -290,11 +305,14 @@ internal class DownloadTaskExecutor(
         } else {
             fileName.trim()
         }
-        if (cleanTitle.isNotBlank() && cleanTitle != taskId && cleanTitle != execState.title) {
-            execState.title = cleanTitle
-            serviceScope.launch {
+        if (cleanTitle.isNotBlank() && cleanTitle != taskId) {
+            taskScope.launch {
                 execState.metadataMutex.withLock {
-                    if (!execState.hasExtractorTitle && !canceledTaskIds.contains(taskId)) {
+                    if (!execState.hasExtractorTitle &&
+                        !canceledTaskIds.contains(taskId) &&
+                        cleanTitle != execState.title
+                    ) {
+                        execState.title = cleanTitle
                         repository.updateMetadata(
                             id = taskId,
                             title = cleanTitle,
@@ -346,50 +364,59 @@ internal class DownloadTaskExecutor(
         }
     }
 
-    private fun copyCookiesForTask(sourceCookiesFile: File?, stagingDir: File): File? {
+    private fun copyCookiesForTask(sourceCookiesFile: File?, taskId: String): File? {
         if (sourceCookiesFile == null || !sourceCookiesFile.exists() || sourceCookiesFile.length() <= 0L) {
             return null
         }
-        return try {
-            if (!stagingDir.exists()) {
-                stagingDir.mkdirs()
-            }
-            val copy = File(stagingDir, ".task_cookies.txt")
-            sourceCookiesFile.copyTo(copy, overwrite = true)
-            copy
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to create per-task cookie copy; falling back to direct cookie file", e)
-            sourceCookiesFile
+        val cookieCacheDir = File(app.cacheDir, "task_cookies").apply {
+            if (!exists()) mkdirs()
         }
+        val safeTaskId = taskId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val copy = File(cookieCacheDir, "cookies_$safeTaskId.txt")
+        sourceCookiesFile.copyTo(copy, overwrite = true)
+        runCatching {
+            copy.setReadable(false, false)
+            copy.setReadable(true, true)
+            copy.setWritable(false, false)
+            copy.setWritable(true, true)
+        }
+        return copy
     }
 
     private suspend fun handleDownloadError(
         task: DownloadTaskEntity,
         latestTitle: String,
         t: Throwable,
-        lastProgress: Float
+        lastProgress: Float,
+        claimed: Boolean
     ) {
         val taskId = task.id
         withContext(NonCancellable) {
             when {
                 pausedTaskIds.remove(taskId) -> {
                     Log.d(TAG, "Task $taskId was paused by user")
-                    repository.updateStatus(taskId, DownloadStatus.PAUSED)
-                    if (!isDestroying()) {
-                        notifications.updatePausedNotification(taskId, latestTitle, lastProgress)
+                    if (claimed) {
+                        repository.updateStatus(taskId, DownloadStatus.PAUSED)
+                        if (!isDestroying()) {
+                            notifications.updatePausedNotification(taskId, latestTitle, lastProgress)
+                        }
                     }
                 }
                 canceledTaskIds.remove(taskId) -> {
                     Log.d(TAG, "Task $taskId was canceled by user")
-                    DownloadFileManager.cleanupTemporaryFiles(app, taskId)
-                    repository.updateStatus(taskId, DownloadStatus.CANCELED)
-                    notifications.cancelPausedNotification(taskId)
+                    if (claimed) {
+                        DownloadFileManager.cleanupTemporaryFiles(app, taskId)
+                        repository.updateStatus(taskId, DownloadStatus.CANCELED)
+                        notifications.cancelPausedNotification(taskId)
+                    }
                 }
                 t is CancellationException -> {
                     Log.d(TAG, "Task $taskId coroutine was canceled")
-                    repository.updateStatus(taskId, DownloadStatus.PAUSED)
-                    if (!isDestroying()) {
-                        notifications.updatePausedNotification(taskId, latestTitle, lastProgress)
+                    if (claimed) {
+                        repository.updateStatus(taskId, DownloadStatus.PAUSED)
+                        if (!isDestroying()) {
+                            notifications.updatePausedNotification(taskId, latestTitle, lastProgress)
+                        }
                     }
                 }
                 else -> {

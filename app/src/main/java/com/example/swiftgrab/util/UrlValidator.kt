@@ -32,9 +32,18 @@ object UrlValidator {
         "vbscript:"
     )
 
+    private val EMBEDDED_FORBIDDEN_SCHEMES = listOf(
+        "file://",
+        "content://",
+        "javascript:",
+        "android.resource://",
+        "intent://",
+        "vbscript:"
+    )
+
     private val MAX_FORBIDDEN_SCHEME_LENGTH = FORBIDDEN_SCHEMES.maxOf { it.length }
 
-    private val NUMERIC_IPV4_LABEL_REGEX = Regex("""^(?:0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)$""", RegexOption.IGNORE_CASE)
+    private val NUMERIC_IPV4_LABEL_REGEX = Regex("""^(?:0x[0-9a-f]+|0[0-9]+|[1-9][0-9]*|0)$""", RegexOption.IGNORE_CASE)
 
     /**
      * Extracts the first safe HTTP or HTTPS URL found in [text].
@@ -98,7 +107,29 @@ object UrlValidator {
     private fun hasForbiddenPrefix(text: String, matchStart: Int): Boolean {
         val prefixStart = (matchStart - MAX_FORBIDDEN_SCHEME_LENGTH).coerceAtLeast(0)
         val prefix = text.substring(prefixStart, matchStart)
-        return FORBIDDEN_SCHEMES.any { prefix.endsWith(it, ignoreCase = true) }
+        return FORBIDDEN_SCHEMES.any { scheme ->
+            prefix.endsWith(scheme, ignoreCase = true) &&
+                isSchemeTokenBoundary(text, matchStart - scheme.length)
+        }
+    }
+
+    private fun containsEmbeddedForbiddenScheme(url: String): Boolean {
+        return EMBEDDED_FORBIDDEN_SCHEMES.any { scheme ->
+            var start = 0
+            while (true) {
+                val idx = url.indexOf(scheme, startIndex = start, ignoreCase = true)
+                if (idx < 0) return@any false
+                if (isSchemeTokenBoundary(url, idx)) return@any true
+                start = idx + scheme.length
+            }
+            false
+        }
+    }
+
+    private fun isSchemeTokenBoundary(text: String, schemeStart: Int): Boolean {
+        if (schemeStart <= 0) return true
+        val prev = text[schemeStart - 1]
+        return !prev.isLetterOrDigit() && prev != '-' && prev != '_' && prev != '.' && prev != '+'
     }
 
     /**
@@ -111,15 +142,11 @@ object UrlValidator {
         val trimmed = url.trim()
         if (trimmed.contains('\\')) return false
         if (trimmed.any { it <= ' ' || it.code == 0x7F }) return false
+        if (containsEmbeddedForbiddenScheme(trimmed)) return false
 
         val isHttp = trimmed.startsWith("http://", ignoreCase = true)
         val isHttps = trimmed.startsWith("https://", ignoreCase = true)
         if (!isHttp && !isHttps) return false
-
-        val lower = trimmed.lowercase(Locale.US)
-        if (FORBIDDEN_SCHEMES.any { lower.contains(it) }) {
-            return false
-        }
 
         val withoutProtocol = if (isHttps) trimmed.substring(8) else trimmed.substring(7)
         val authority = withoutProtocol.takeWhile { it != '/' && it != '?' && it != '#' && it != '\\' }
@@ -137,12 +164,9 @@ object UrlValidator {
             portStr = if (afterBracket.startsWith(':')) afterBracket.substring(1) else null
         } else {
             val colonCount = authority.count { it == ':' }
+            if (colonCount > 1) return false
             val colonIdx = authority.indexOf(':')
-            // Bare IPv6 without brackets has multiple colons; allow only if validated below, otherwise host:port
-            if (colonCount > 1) {
-                host = authority
-                portStr = null
-            } else if (colonIdx >= 0) {
+            if (colonIdx >= 0) {
                 host = authority.substring(0, colonIdx)
                 portStr = authority.substring(colonIdx + 1)
             } else {

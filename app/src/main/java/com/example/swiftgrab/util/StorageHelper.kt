@@ -23,6 +23,7 @@ object StorageHelper {
     internal const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
     private const val PRIMARY_PREFIX = "primary:"
     private val SAFE_VOLUME_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+    internal val folderGrantLock = Any()
 
     /**
      * Mempertahankan izin akses URI (persistable URI permission) yang dikembalikan oleh OpenDocumentTree.
@@ -122,33 +123,35 @@ object StorageHelper {
         treeUri: Uri,
         preferences: com.example.swiftgrab.data.prefs.DownloadPreferences
     ): String? {
-        val previousUri = preferences.getCustomDownloadUri()
-        if (!takePersistablePermission(context, treeUri)) {
-            return null
-        }
-        val path = resolvePathFromTreeUri(context, treeUri)
-        if (path != null) {
-            val target = File(path)
-            if (target.exists() || target.mkdirs()) {
-                val saved = preferences.setCustomDownloadLocation(target.absolutePath, treeUri.toString())
-                if (!saved) {
-                    if (treeUri.toString() != previousUri) {
-                        releasePersistablePermission(context, treeUri.toString())
+        synchronized(folderGrantLock) {
+            val previousUri = preferences.getCustomDownloadUri()
+            if (!takePersistablePermission(context, treeUri)) {
+                return null
+            }
+            val path = resolvePathFromTreeUri(context, treeUri)
+            if (path != null) {
+                val target = File(path)
+                if (target.exists() || target.mkdirs()) {
+                    val saved = preferences.setCustomDownloadLocation(target.absolutePath, treeUri.toString())
+                    if (!saved) {
+                        if (treeUri.toString() != previousUri) {
+                            releasePersistablePermission(context, treeUri.toString())
+                        }
+                        return null
                     }
-                    return null
+                    return target.absolutePath
                 }
-                return target.absolutePath
             }
-        }
-        val displayLabel = getDisplayLabelFromTreeUri(treeUri)
-        val saved = preferences.setCustomDownloadLocation(null, treeUri.toString())
-        if (!saved) {
-            if (treeUri.toString() != previousUri) {
-                releasePersistablePermission(context, treeUri.toString())
+            val displayLabel = getDisplayLabelFromTreeUri(treeUri)
+            val saved = preferences.setCustomDownloadLocation(null, treeUri.toString())
+            if (!saved) {
+                if (treeUri.toString() != previousUri) {
+                    releasePersistablePermission(context, treeUri.toString())
+                }
+                return null
             }
-            return null
+            return displayLabel
         }
-        return displayLabel
     }
 
     /**

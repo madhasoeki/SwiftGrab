@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
+import com.example.swiftgrab.R
 import com.example.swiftgrab.data.db.DownloadStatus
 import com.example.swiftgrab.data.db.DownloadTaskEntity
 import com.example.swiftgrab.data.prefs.DownloadPreferences
@@ -163,21 +164,29 @@ class DownloadViewModelTest {
         val resumedIds = mutableListOf<String>()
         val canceledIds = mutableListOf<String>()
         val cleanedTempIds = mutableListOf<String>()
+        var startDownloadResult = true
+        var pauseResult = true
+        var resumeResult = true
+        var cancelResult = true
 
-        override fun startDownload(url: String, preset: DownloadPreset, taskId: String?) {
+        override fun startDownload(url: String, preset: DownloadPreset, taskId: String?): Boolean {
             startedCalls += StartedDownloadCall(url, preset, taskId)
+            return startDownloadResult
         }
 
-        override fun pause(taskId: String) {
+        override fun pause(taskId: String): Boolean {
             pausedIds += taskId
+            return pauseResult
         }
 
-        override fun resume(taskId: String) {
+        override fun resume(taskId: String): Boolean {
             resumedIds += taskId
+            return resumeResult
         }
 
-        override fun cancel(taskId: String) {
+        override fun cancel(taskId: String): Boolean {
             canceledIds += taskId
+            return cancelResult
         }
 
         override fun cleanupTemporaryFiles(taskId: String) {
@@ -201,8 +210,12 @@ class DownloadViewModelTest {
     private class FakeXCookieGateway : XCookieGateway {
         var hasValidCookies = false
         var clearCallCount = 0
+        var onCheckCookies: (() -> Unit)? = null
 
-        override fun hasValidXCookies(): Boolean = hasValidCookies
+        override fun hasValidXCookies(): Boolean {
+            onCheckCookies?.invoke()
+            return hasValidCookies
+        }
 
         override fun clearXCookies() {
             clearCallCount++
@@ -217,6 +230,7 @@ class DownloadViewModelTest {
         val shownNotifications = mutableListOf<AppUpdateInfo>()
         var persistedApkState: ApkDownloadState? = null
         var enqueueResult: Result<Long> = Result.success(1001L)
+        var onEnqueue: ((AppUpdateInfo) -> Result<Long>)? = null
         val enqueuedUpdates = mutableListOf<AppUpdateInfo>()
         private val downloadFlows = mutableMapOf<Long, MutableSharedFlow<ApkDownloadState>>()
         var canInstallPackagesResult = true
@@ -239,7 +253,7 @@ class DownloadViewModelTest {
 
         override fun enqueueApkDownload(updateInfo: AppUpdateInfo): Result<Long> {
             enqueuedUpdates += updateInfo
-            return enqueueResult
+            return onEnqueue?.invoke(updateInfo) ?: enqueueResult
         }
 
         override fun observeApkDownload(downloadId: Long, releaseTag: String): Flow<ApkDownloadState> {
@@ -626,7 +640,10 @@ class DownloadViewModelTest {
             runCurrent()
 
             assertTrue(fixture.viewModel.uiState.value.apkDownloadState is ApkDownloadState.ReadyToInstall)
-            assertEquals(listOf<DownloadUiEvent>(DownloadUiEvent.LaunchApkInstaller(apkUri)), uiEvents)
+            assertEquals(
+                listOf<DownloadUiEvent>(DownloadUiEvent.LaunchApkInstaller(apkUri, 777L, "v0.0.4")),
+                uiEvents
+            )
             eventJob.cancel()
         }
 
@@ -686,7 +703,7 @@ class DownloadViewModelTest {
             assertEquals(
                 listOf<DownloadUiEvent>(
                     DownloadUiEvent.OpenUnknownSourcesSettings,
-                    DownloadUiEvent.LaunchApkInstaller(apkUri)
+                    DownloadUiEvent.LaunchApkInstaller(apkUri, 88L, "v0.0.4")
                 ),
                 uiEvents
             )
@@ -695,7 +712,7 @@ class DownloadViewModelTest {
             fixture.viewModel.installDownloadedApk()
             advanceUntilIdle()
             assertEquals(3, uiEvents.size)
-            assertEquals(DownloadUiEvent.LaunchApkInstaller(apkUri), uiEvents.last())
+            assertEquals(DownloadUiEvent.LaunchApkInstaller(apkUri, 88L, "v0.0.4"), uiEvents.last())
 
             fixture.viewModel.openInstallPermissionSettings()
             fixture.viewModel.openReleaseOnGitHub("https://github.com/madhasoeki/SwiftGrab/releases/tag/v0.0.5")
@@ -930,5 +947,162 @@ class DownloadViewModelTest {
             assertNull(fixture.viewModel.uiState.value.clipboardSuggestionUrl)
 
             eventJob.cancel()
+        }
+
+    @Test
+    fun `logoutXAccount invalidates in-flight refreshXLoginState and keeps user logged out`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixture = createFixture()
+            collectUiState(fixture.viewModel)
+            advanceUntilIdle()
+
+            fixture.cookieGateway.hasValidCookies = true
+            fixture.cookieGateway.onCheckCookies = {
+                fixture.viewModel.logoutXAccount()
+            }
+
+            fixture.viewModel.refreshXLoginState()
+            advanceUntilIdle()
+
+            assertFalse(fixture.viewModel.uiState.value.isXLoggedIn)
+            assertEquals(1, fixture.cookieGateway.clearCallCount)
+        }
+
+    @Test
+    fun `startDownload returning false keeps clipboard suggestion visible and emits ShowToast`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixture = createFixture()
+            collectUiState(fixture.viewModel)
+            val uiEvents = mutableListOf<DownloadUiEvent>()
+            val eventJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.viewModel.uiEvents.collect { uiEvents += it }
+            }
+            val url = "https://youtube.com/watch?v=fail_start"
+            fixture.viewModel.onClipboardUrlDetected(url)
+            advanceUntilIdle()
+            assertEquals(url, fixture.viewModel.uiState.value.clipboardSuggestionUrl)
+
+            fixture.serviceGateway.startDownloadResult = false
+            fixture.viewModel.startDownload(url, DownloadPreset.BEST_VIDEO)
+            advanceUntilIdle()
+
+            assertEquals(url, fixture.viewModel.uiState.value.clipboardSuggestionUrl)
+            assertEquals(
+                listOf<DownloadUiEvent>(DownloadUiEvent.ShowToast(R.string.toast_service_start_failed)),
+                uiEvents
+            )
+            eventJob.cancel()
+        }
+
+    @Test
+    fun `canLaunchApkInstaller checks releaseTag and downloadId against ReadyToInstall state`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixture = createFixture()
+            val apkUri = "content://com.example.swiftgrab.fileprovider/apks/v4.apk".toUri()
+            fixture.updateGateway.persistedApkState = ApkDownloadState.ReadyToInstall(
+                downloadId = 555L,
+                releaseTag = "v0.0.4",
+                apkUri = apkUri,
+                localFilePath = "/tmp/v4.apk"
+            )
+            collectUiState(fixture.viewModel)
+            advanceUntilIdle()
+
+            assertTrue(fixture.viewModel.canLaunchApkInstaller(555L, "v0.0.4"))
+            assertFalse(fixture.viewModel.canLaunchApkInstaller(999L, "v0.0.4"))
+            assertFalse(fixture.viewModel.canLaunchApkInstaller(555L, "v0.0.5"))
+        }
+
+    @Test
+    fun `restorePersistedApkDownload clears persisted download when newer release is already discovered`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val restoredGate = CompletableDeferred<Unit>()
+            val updateGateway = object : AppUpdateGateway {
+                override suspend fun checkForUpdate(): AppUpdateCheckResult =
+                    AppUpdateCheckResult.UpdateAvailable(sampleUpdateInfo(tag = "v0.0.5", version = "0.0.5"))
+
+                override fun showUpdateNotification(info: AppUpdateInfo) = Unit
+
+                override fun restorePersistedApkDownloadState(): ApkDownloadState? {
+                    kotlinx.coroutines.runBlocking { restoredGate.await() }
+                    return ApkDownloadState.ReadyToInstall(
+                        downloadId = 101L,
+                        releaseTag = "v0.0.4",
+                        apkUri = "content://com.example.swiftgrab.fileprovider/apks/v4.apk".toUri(),
+                        localFilePath = "/tmp/v4.apk"
+                    )
+                }
+
+                override fun enqueueApkDownload(updateInfo: AppUpdateInfo): Result<Long> = Result.success(1L)
+                override fun observeApkDownload(downloadId: Long, releaseTag: String): Flow<ApkDownloadState> =
+                    MutableSharedFlow(replay = 1)
+                override fun canInstallPackages(): Boolean = true
+            }
+            val dao = FakeDownloadDao()
+            val prefs = FakeDownloadPreferences()
+            val vm = DownloadViewModel(
+                application = ApplicationProvider.getApplicationContext(),
+                repository = DownloadRepository(dao),
+                preferences = prefs,
+                engineGateway = FakeDownloadEngineGateway(),
+                taskDispatcher = FakeDownloadServiceGateway(),
+                storageGateway = FakeStorageGateway(),
+                cookieGateway = FakeXCookieGateway(),
+                updateGateway = updateGateway,
+                ioDispatcher = Dispatchers.Default
+            )
+            collectUiState(vm)
+
+            vm.checkForAppUpdate(manual = true)
+            restoredGate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(ApkDownloadState.Idle, vm.uiState.value.apkDownloadState)
+            assertEquals(1, prefs.clearActiveApkDownloadCalls)
+        }
+
+    @Test
+    fun `startAppUpdateDownload generation guard ignores stale enqueue after newer release starts`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixture = createFixture()
+            collectUiState(fixture.viewModel)
+            val v4 = sampleUpdateInfo(tag = "v0.0.4", version = "0.0.4")
+            val v5 = sampleUpdateInfo(tag = "v0.0.5", version = "0.0.5")
+            var hookFired = false
+            fixture.updateGateway.onEnqueue = { info ->
+                if (info.tagName == "v0.0.4" && !hookFired) {
+                    hookFired = true
+                    fixture.viewModel.startAppUpdateDownload(v5)
+                    Result.success(404L)
+                } else {
+                    Result.success(505L)
+                }
+            }
+
+            fixture.viewModel.startAppUpdateDownload(v4)
+            advanceUntilIdle()
+            fixture.updateGateway.flowFor(404L).emit(
+                ApkDownloadState.Downloading(
+                    downloadId = 404L,
+                    releaseTag = "v0.0.4",
+                    progress = 0.9f,
+                    downloadedBytes = 900L,
+                    totalBytes = 1000L
+                )
+            )
+            fixture.updateGateway.flowFor(505L).emit(
+                ApkDownloadState.Downloading(
+                    downloadId = 505L,
+                    releaseTag = "v0.0.5",
+                    progress = 0.2f,
+                    downloadedBytes = 200L,
+                    totalBytes = 1000L
+                )
+            )
+            runCurrent()
+
+            val state = fixture.viewModel.uiState.value.apkDownloadState as ApkDownloadState.Downloading
+            assertEquals("v0.0.5", state.releaseTag)
+            assertEquals(505L, state.downloadId)
         }
 }

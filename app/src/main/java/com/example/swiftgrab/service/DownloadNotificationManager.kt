@@ -32,7 +32,9 @@ internal class DownloadNotificationManager(
     private val context: Context,
     private val notificationManager: NotificationManager
 ) {
-    private val activeSnapshots = ConcurrentHashMap<String, ActiveDownloadSnapshot>()
+    private val notificationLock = Any()
+    private val activeSnapshots = LinkedHashMap<String, ActiveDownloadSnapshot>()
+    private val postedActiveChildIds = mutableSetOf<String>()
 
     fun buildInitialNotification(): Notification {
         val openAppPendingIntent = createOpenAppPendingIntent()
@@ -56,37 +58,60 @@ internal class DownloadNotificationManager(
         speed: String,
         eta: String
     ) {
-        activeSnapshots[taskId] = ActiveDownloadSnapshot(
-            taskId = taskId,
-            title = title,
-            progress = progress.coerceIn(0f, 100f),
-            speed = speed,
-            eta = eta
-        )
-        publishActiveForegroundNotification()
+        synchronized(notificationLock) {
+            activeSnapshots[taskId] = ActiveDownloadSnapshot(
+                taskId = taskId,
+                title = title,
+                progress = progress.coerceIn(0f, 100f),
+                speed = speed,
+                eta = eta
+            )
+            publishActiveForegroundNotificationLocked()
+        }
     }
 
     fun removeActiveTask(taskId: String) {
-        activeSnapshots.remove(taskId)
-        if (activeSnapshots.isNotEmpty()) {
-            publishActiveForegroundNotification()
+        synchronized(notificationLock) {
+            activeSnapshots.remove(taskId)
+            if (postedActiveChildIds.remove(taskId)) {
+                notificationManager.cancel(activeTaskNotificationId(taskId))
+            }
+            if (activeSnapshots.isNotEmpty()) {
+                publishActiveForegroundNotificationLocked()
+            }
         }
     }
 
     fun clearActiveTasks() {
-        activeSnapshots.clear()
+        synchronized(notificationLock) {
+            activeSnapshots.clear()
+            postedActiveChildIds.forEach { taskId ->
+                notificationManager.cancel(activeTaskNotificationId(taskId))
+            }
+            postedActiveChildIds.clear()
+        }
     }
 
-    private fun publishActiveForegroundNotification() {
+    private fun publishActiveForegroundNotificationLocked() {
         val snapshots = activeSnapshots.values.toList()
         if (snapshots.isEmpty()) return
 
-        val notification = if (snapshots.size == 1) {
-            buildSingleProgressNotification(snapshots.first())
+        if (snapshots.size == 1) {
+            val single = snapshots.first()
+            if (postedActiveChildIds.remove(single.taskId)) {
+                notificationManager.cancel(activeTaskNotificationId(single.taskId))
+            }
+            notificationManager.notify(NOTIFICATION_FOREGROUND_ID, buildSingleProgressNotification(single))
         } else {
-            buildAggregateProgressNotification(snapshots)
+            notificationManager.notify(NOTIFICATION_FOREGROUND_ID, buildAggregateProgressNotification(snapshots))
+            snapshots.forEach { snap ->
+                postedActiveChildIds.add(snap.taskId)
+                notificationManager.notify(
+                    activeTaskNotificationId(snap.taskId),
+                    buildSingleProgressNotification(snap)
+                )
+            }
         }
-        notificationManager.notify(NOTIFICATION_FOREGROUND_ID, notification)
     }
 
     private fun buildSingleProgressNotification(snapshot: ActiveDownloadSnapshot): Notification {
@@ -273,6 +298,20 @@ internal class DownloadNotificationManager(
         notificationManager.notify(notificationId, notification)
     }
 
+    fun showServiceStartFailedNotification(taskId: String) {
+        val notification = NotificationCompat.Builder(context, SwiftGrabApp.CHANNEL_COMPLETE_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setColor(NOTIFICATION_BRAND_COLOR)
+            .setContentTitle(context.getString(R.string.notification_service_start_failed_title))
+            .setContentText(context.getString(R.string.notification_service_start_failed_desc))
+            .setContentIntent(createOpenAppPendingIntent())
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        notificationManager.notify(terminalNotificationId("fgs_$taskId"), notification)
+    }
+
     private fun createOpenAppPendingIntent(): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -331,6 +370,9 @@ internal class DownloadNotificationManager(
 
         fun terminalNotificationId(taskId: String): Int =
             20_000_000 + (taskId.hashCode() and 0x00FF_FFFF)
+
+        fun activeTaskNotificationId(taskId: String): Int =
+            300_000_000 + (taskId.hashCode() and 0x00FF_FFFF)
 
         internal fun buildActionRequestCode(taskId: String, action: String): Int {
             return (taskId.hashCode() * 31) + action.hashCode()

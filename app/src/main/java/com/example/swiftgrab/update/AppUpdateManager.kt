@@ -33,10 +33,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.UUID
 
 data class ReleaseAsset(
     val name: String,
@@ -251,23 +254,25 @@ object AppUpdateManager {
             return Result.failure(IllegalArgumentException("URL berkas APK tidak valid atau tidak ditemukan pada rilis ini."))
         }
 
+        val approvedUrlResult = ApkVerifier.resolveValidatedAssetUrl(apkUrl, ALLOWED_ASSET_HOSTS)
+        val approvedApkUrl = approvedUrlResult.getOrElse { error ->
+            return Result.failure(error)
+        }
+
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
             ?: return Result.failure(IllegalStateException("DownloadManager tidak tersedia di perangkat ini."))
 
         val fileName = sanitizeApkFileName(updateInfo.apkFileName, updateInfo.tagName)
         val prefs = preferences ?: UserPreferences(context)
+        val previousId = prefs.getActiveApkDownload()?.first
 
         return try {
-            prefs.getActiveApkDownload()?.first?.let { previousId ->
-                runCatching { downloadManager.remove(previousId) }
-            }
-
             val destDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.apply {
                 if (!exists()) mkdirs()
             }
             val uniqueFileName = resolveUniqueApkFileName(destDir, fileName)
 
-            val request = DownloadManager.Request(apkUrl.toUri()).apply {
+            val request = DownloadManager.Request(approvedApkUrl.toUri()).apply {
                 setTitle("Update SwiftGrab ${updateInfo.tagName}")
                 setDescription(context.getString(R.string.update_downloading_desc))
                 setMimeType("application/vnd.android.package-archive")
@@ -279,12 +284,19 @@ object AppUpdateManager {
             }
 
             val downloadId = downloadManager.enqueue(request)
-            prefs.saveActiveApkDownload(
+            val saved = prefs.saveActiveApkDownload(
                 downloadId = downloadId,
                 releaseTag = updateInfo.tagName,
                 checksumsUrl = updateInfo.checksumsUrl,
                 apkFileName = updateInfo.apkFileName ?: fileName
             )
+            if (!saved) {
+                runCatching { downloadManager.remove(downloadId) }
+                return Result.failure(IllegalStateException("Gagal menyimpan metadata unduhan APK pembaruan."))
+            }
+            if (previousId != null && previousId != downloadId) {
+                runCatching { downloadManager.remove(previousId) }
+            }
             Result.success(downloadId)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enqueue APK download", e)
@@ -306,26 +318,31 @@ object AppUpdateManager {
 
         if (!isNewerVersion(releaseTag, BuildConfig.VERSION_NAME)) {
             runCatching { downloadManager.remove(downloadId) }
-            preferences.clearActiveApkDownload()
+            preferences.clearActiveApkDownloadIfMatches(downloadId)
             return null
         }
 
         val (checksumsUrl, apkFileName) = preferences.getActiveApkVerificationMeta()
-        val expectedSha256 = if (!checksumsUrl.isNullOrBlank() && !apkFileName.isNullOrBlank()) {
-            fetchExpectedSha256(checksumsUrl, apkFileName)
-        } else {
-            null
-        }
+        var checksumLookup: ChecksumLookupResult? = null
 
         val snapshot = queryApkDownloadSnapshot(
             context = context,
             downloadManager = downloadManager,
             downloadId = downloadId,
             releaseTag = releaseTag,
-            expectedSha256 = expectedSha256
+            checksumProvider = {
+                ApkVerifier.lookupChecksum(checksumsUrl, apkFileName).also { checksumLookup = it }
+            }
         )
-        if (snapshot == null || snapshot is ApkDownloadState.Failed) {
-            preferences.clearActiveApkDownload()
+        if (snapshot == null) {
+            preferences.clearActiveApkDownloadIfMatches(downloadId)
+            return null
+        }
+        if (snapshot is ApkDownloadState.Failed) {
+            if (checksumLookup is ChecksumLookupResult.Failed) {
+                return snapshot
+            }
+            preferences.clearActiveApkDownloadIfMatches(downloadId)
             return null
         }
         return snapshot
@@ -341,13 +358,12 @@ object AppUpdateManager {
         preferences: UserPreferences? = null
     ): Flow<ApkDownloadState> = flow {
         val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-        if (downloadManager == null) {
-            emit(ApkDownloadState.Failed(releaseTag, "DownloadManager tidak tersedia."))
-            return@flow
-        }
+            ?: run {
+                emit(ApkDownloadState.Failed(releaseTag, "DownloadManager tidak tersedia."))
+                return@flow
+            }
         val prefs = preferences ?: UserPreferences(context)
-        var cachedExpectedSha256: String? = null
-        var checksumChecked = false
+        var cachedChecksumResult: ChecksumLookupResult? = null
 
         while (currentCoroutineContext().isActive) {
             val snapshot = queryApkDownloadSnapshot(
@@ -355,19 +371,20 @@ object AppUpdateManager {
                 downloadManager = downloadManager,
                 downloadId = downloadId,
                 releaseTag = releaseTag,
-                expectedSha256Provider = {
-                    if (!checksumChecked) {
-                        checksumChecked = true
+                checksumProvider = {
+                    val current = cachedChecksumResult
+                    if (current != null && current !is ChecksumLookupResult.Failed) {
+                        current
+                    } else {
                         val (checksumsUrl, apkFileName) = prefs.getActiveApkVerificationMeta()
-                        if (!checksumsUrl.isNullOrBlank() && !apkFileName.isNullOrBlank()) {
-                            cachedExpectedSha256 = fetchExpectedSha256(checksumsUrl, apkFileName)
+                        ApkVerifier.lookupChecksum(checksumsUrl, apkFileName).also {
+                            cachedChecksumResult = it
                         }
                     }
-                    cachedExpectedSha256
                 }
             )
             if (snapshot == null) {
-                prefs.clearActiveApkDownload()
+                prefs.clearActiveApkDownloadIfMatches(downloadId)
                 emit(ApkDownloadState.Failed(releaseTag, "Unduhan dibatalkan."))
                 break
             }
@@ -378,7 +395,9 @@ object AppUpdateManager {
                 is ApkDownloadState.ReadyToInstall,
                 is ApkDownloadState.PermissionRequired -> break
                 is ApkDownloadState.Failed -> {
-                    prefs.clearActiveApkDownload()
+                    if (cachedChecksumResult !is ChecksumLookupResult.Failed) {
+                        prefs.clearActiveApkDownloadIfMatches(downloadId)
+                    }
                     break
                 }
                 else -> Unit
@@ -398,8 +417,7 @@ object AppUpdateManager {
         downloadManager: DownloadManager,
         downloadId: Long,
         releaseTag: String,
-        expectedSha256: String? = null,
-        expectedSha256Provider: (() -> String?)? = null
+        checksumProvider: (() -> ChecksumLookupResult)? = null
     ): ApkDownloadState? {
         val query = DownloadManager.Query().setFilterById(downloadId)
         return downloadManager.query(query)?.use { cursor ->
@@ -434,17 +452,21 @@ object AppUpdateManager {
                         progress = progress,
                         downloadedBytes = downloaded,
                         totalBytes = total.coerceAtLeast(0L),
-                        isPaused = status == DownloadManager.STATUS_PAUSED || status == DownloadManager.STATUS_PENDING
+                        isPaused = status == DownloadManager.STATUS_PAUSED
                     )
                 }
                 DownloadManager.STATUS_SUCCESSFUL -> {
-                    val shaToVerify = expectedSha256 ?: expectedSha256Provider?.invoke()
+                    val checksumResult = checksumProvider?.invoke() ?: ChecksumLookupResult.NotConfigured
+                    if (checksumResult is ChecksumLookupResult.Failed) {
+                        return@use ApkDownloadState.Failed(releaseTag, checksumResult.reason)
+                    }
+                    val expectedSha256 = (checksumResult as? ChecksumLookupResult.Found)?.sha256
                     val resolved = resolveAndVerifyInstallUri(
                         context = context,
                         downloadManager = downloadManager,
                         downloadId = downloadId,
                         localUriStr = localUriStr,
-                        expectedSha256 = shaToVerify
+                        expectedSha256 = expectedSha256
                     )
                     if (resolved.isFailure) {
                         val failureMsg = resolved.exceptionOrNull()?.message
@@ -495,17 +517,23 @@ object AppUpdateManager {
                         apkFile.delete()
                         return Result.failure(verification.exceptionOrNull()!!)
                     }
-                    return try {
-                        val providerUri = FileProvider.getUriForFile(
+                    val directProviderUri = runCatching {
+                        FileProvider.getUriForFile(
                             context,
                             "${context.packageName}.fileprovider",
                             apkFile
                         )
-                        Result.success(providerUri to apkFile.absolutePath)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "FileProvider failed for ${apkFile.absolutePath}", e)
-                        Result.failure(IllegalStateException("Berkas APK hasil unduhan tidak dapat diakses."))
+                    }.getOrNull()
+                    if (directProviderUri != null) {
+                        return Result.success(directProviderUri to apkFile.absolutePath)
                     }
+                    // Fallback for legacy top-level Download/ APKs outside FileProvider roots
+                    return stageAndVerifyApkStream(
+                        context = context,
+                        downloadId = downloadId,
+                        streamOpener = { FileInputStream(apkFile) },
+                        expectedSha256 = expectedSha256
+                    )
                 }
             }
         }
@@ -517,15 +545,55 @@ object AppUpdateManager {
             null
         } ?: return Result.failure(IllegalStateException("Berkas APK hasil unduhan tidak dapat diakses."))
 
-        if (!expectedSha256.isNullOrBlank()) {
-            val streamSha = runCatching {
-                context.contentResolver.openInputStream(dmUri)?.use(::computeSha256)
-            }.getOrNull()
-            if (streamSha == null || !streamSha.equals(expectedSha256, ignoreCase = true)) {
-                return Result.failure(SecurityException("Verifikasi checksum SHA-256 berkas APK gagal."))
-            }
+        return stageAndVerifyApkStream(
+            context = context,
+            downloadId = downloadId,
+            streamOpener = {
+                context.contentResolver.openInputStream(dmUri)
+                    ?: throw IllegalStateException("Tidak dapat membuka aliran APK hasil unduhan.")
+            },
+            expectedSha256 = expectedSha256
+        )
+    }
+
+    private fun stageAndVerifyApkStream(
+        context: Context,
+        downloadId: Long,
+        streamOpener: () -> InputStream,
+        expectedSha256: String?
+    ): Result<Pair<Uri, String?>> {
+        val verifiedDir = File(context.cacheDir, "verified_apks").apply {
+            if (!exists()) mkdirs()
         }
-        return Result.success(dmUri to null)
+        val stagedFile = File(verifiedDir, "update_$downloadId.apk")
+        val tempFile = File(verifiedDir, "update_${downloadId}_${UUID.randomUUID()}.tmp")
+
+        return try {
+            streamOpener().use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!tempFile.renameTo(stagedFile)) {
+                tempFile.copyTo(stagedFile, overwrite = true)
+            }
+            val verification = verifyDownloadedApk(context, stagedFile, expectedSha256)
+            if (verification.isFailure) {
+                stagedFile.delete()
+                return Result.failure(verification.exceptionOrNull()!!)
+            }
+            val providerUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                stagedFile
+            )
+            Result.success(providerUri to stagedFile.absolutePath)
+        } catch (e: Exception) {
+            runCatching { stagedFile.delete() }
+            Result.failure(e)
+        } finally {
+            runCatching { tempFile.delete() }
+        }
     }
 
     internal fun verifyDownloadedApk(
