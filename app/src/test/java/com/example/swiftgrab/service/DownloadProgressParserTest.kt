@@ -86,6 +86,27 @@ class DownloadProgressParserTest {
     }
 
     @Test
+    fun `preserves lastKnownProgress on non-progress log lines`() {
+        val mergerLine = "[Merger] Merging formats into \"output.mp4\""
+        val debugLine = "[debug] Command-line config: ['-v']"
+        val destinationLine = "[download] Destination: 100% Best of 500MB.mp4"
+
+        for (line in listOf(mergerLine, debugLine, destinationLine)) {
+            val parsed = DownloadProgressParser.parse(
+                callbackProgress = -1f,
+                callbackEtaSeconds = -1L,
+                rawLine = line,
+                lastKnownTotalBytes = 500_000L,
+                lastKnownDownloadedBytes = 495_000L,
+                lastKnownProgress = 99.0f
+            )
+            assertEquals("Line $line should preserve progress", 99.0f, parsed.progress, 0.01f)
+            assertEquals("Line $line should preserve totalBytes", 500_000L, parsed.totalBytes)
+            assertEquals("Line $line should preserve downloadedBytes", 495_000L, parsed.downloadedBytes)
+        }
+    }
+
+    @Test
     fun `throttler limits updates to minimum 250ms interval`() {
         var fakeTime = 1000L
         val throttler = UpdateThrottler(minIntervalMs = 250L) { fakeTime }

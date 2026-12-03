@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.core.content.ContextCompat
 
 /**
  * BroadcastReceiver for handling notification action clicks (Pause, Resume, Cancel).
@@ -15,8 +14,12 @@ class DownloadActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
 
-        val taskId = intent.getStringExtra(EXTRA_TASK_ID) ?: return
         val action = intent.action ?: return
+        if (action !in ALLOWED_ACTIONS) {
+            Log.w(TAG, "Ignoring unsupported notification action: $action")
+            return
+        }
+        val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.takeIf { it.isNotBlank() } ?: return
 
         Log.d(TAG, "Received notification action: $action for task: $taskId")
 
@@ -24,7 +27,7 @@ class DownloadActionReceiver : BroadcastReceiver() {
             this.action = action
             putExtra(EXTRA_TASK_ID, taskId)
         }
-        ContextCompat.startForegroundService(context, serviceIntent)
+        DownloadForegroundService.startForegroundServiceSafely(context, serviceIntent)
     }
 
     companion object {
@@ -33,5 +36,6 @@ class DownloadActionReceiver : BroadcastReceiver() {
         const val ACTION_RESUME = "com.example.swiftgrab.action.RESUME"
         const val ACTION_CANCEL = "com.example.swiftgrab.action.CANCEL"
         const val EXTRA_TASK_ID = "extra_task_id"
+        internal val ALLOWED_ACTIONS = setOf(ACTION_PAUSE, ACTION_RESUME, ACTION_CANCEL)
     }
 }

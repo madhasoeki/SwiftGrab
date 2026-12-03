@@ -1,144 +1,239 @@
 package com.example.swiftgrab.util
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import com.example.swiftgrab.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 
 object FileSharingHelper {
 
+    private const val TAG = "FileSharingHelper"
     private const val SHARED_MEDIA_DIR = "shared_media"
+    private const val SHARED_MEDIA_TTL_MS = 24 * 60 * 60 * 1000L
 
-    fun openFile(context: Context, filePath: String) {
+    private val FORBIDDEN_COPY_PREFIXES = listOf("/proc", "/sys", "/etc")
+
+    suspend fun openFileAsync(context: Context, filePath: String) {
         val toastContext = context.applicationContext ?: context
-        if (filePath.startsWith("content://")) {
-            try {
-                val uri = filePath.toUri()
-                val mimeType = context.contentResolver.getType(uri) ?: "*/*"
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, mimeType)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (filePath.startsWith("content://", ignoreCase = true)) {
+            openContentUri(context, toastContext, filePath)
+            return
+        }
+
+        val preparation = withContext(Dispatchers.IO) {
+            prepareLocalFileForSharing(context, filePath)
+        }
+        preparation.onSuccess { (uri, mimeType) ->
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+            }
+            try {
                 context.startActivity(intent)
             } catch (_: ActivityNotFoundException) {
-                Toast.makeText(toastContext, "Tidak ada aplikasi untuk memutar berkas ini", Toast.LENGTH_SHORT).show()
+                Toast.makeText(toastContext, R.string.toast_no_app_to_open_file, Toast.LENGTH_SHORT).show()
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SecurityException opening file: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
-                Toast.makeText(toastContext, "Gagal membuka berkas: ${e.message}", Toast.LENGTH_SHORT).show()
+                Log.w(TAG, "Error opening file: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
             }
-            return
-        }
-
-        val file = File(filePath)
-        if (!file.exists()) {
-            Toast.makeText(toastContext, "Berkas tidak ditemukan di penyimpanan", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val uri: Uri = resolveShareableUri(context, file) ?: run {
-            Toast.makeText(toastContext, "Gagal membuka berkas", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val mimeType = getMimeType(file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        try {
-            context.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(toastContext, "Tidak ada aplikasi untuk memutar berkas ini", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            val msgRes = if (err is FileNotFoundError) R.string.toast_file_not_found else R.string.toast_open_file_failed
+            Toast.makeText(toastContext, msgRes, Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun shareFile(context: Context, filePath: String) {
+    suspend fun shareFileAsync(context: Context, filePath: String) {
         val toastContext = context.applicationContext ?: context
-        if (filePath.startsWith("content://")) {
-            try {
-                val uri = filePath.toUri()
-                val mimeType = context.contentResolver.getType(uri) ?: "*/*"
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = mimeType
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri(null, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(shareIntent, "Bagikan berkas via").apply {
+        if (filePath.startsWith("content://", ignoreCase = true)) {
+            shareContentUri(context, toastContext, filePath)
+            return
+        }
+
+        val preparation = withContext(Dispatchers.IO) {
+            prepareLocalFileForSharing(context, filePath)
+        }
+        preparation.onSuccess { (uri, mimeType) ->
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(null, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(
+                shareIntent,
+                context.getString(R.string.share_chooser_title)
+            ).apply {
+                if (context !is Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(chooser)
-            } catch (e: Exception) {
-                Toast.makeText(toastContext, "Gagal membagikan: ${e.message}", Toast.LENGTH_SHORT).show()
             }
-            return
+            try {
+                context.startActivity(chooser)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "SecurityException sharing file: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error sharing file: ${e.message}")
+                Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
+            }
+        }.onFailure { err ->
+            val msgRes = if (err is FileNotFoundError) R.string.toast_file_not_found else R.string.toast_share_file_failed
+            Toast.makeText(toastContext, msgRes, Toast.LENGTH_SHORT).show()
         }
+    }
 
-        val file = File(filePath)
-        if (!file.exists()) {
-            Toast.makeText(toastContext, "Berkas tidak ditemukan", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val uri: Uri = resolveShareableUri(context, file) ?: run {
-            Toast.makeText(toastContext, "Gagal membagikan berkas", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val mimeType = getMimeType(file)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            clipData = ClipData.newRawUri(null, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-
-        val chooser = Intent.createChooser(shareIntent, "Bagikan berkas via").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
+    private fun openContentUri(context: Context, toastContext: Context, filePath: String) {
         try {
-            context.startActivity(chooser)
+            val uri = filePath.toUri()
+            val mimeType = resolveContentUriMimeType(context, uri)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(toastContext, R.string.toast_no_app_to_open_file, Toast.LENGTH_SHORT).show()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException opening content URI: ${e.message}")
+            Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-            Toast.makeText(toastContext, "Gagal membagikan: ${e.message}", Toast.LENGTH_SHORT).show()
+            Log.w(TAG, "Error opening content URI: ${e.message}")
+            Toast.makeText(toastContext, R.string.toast_open_file_failed, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun shareContentUri(context: Context, toastContext: Context, filePath: String) {
+        try {
+            val uri = filePath.toUri()
+            val mimeType = resolveContentUriMimeType(context, uri)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(null, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(
+                shareIntent,
+                context.getString(R.string.share_chooser_title)
+            ).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "SecurityException sharing content URI: ${e.message}")
+            Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error sharing content URI: ${e.message}")
+            Toast.makeText(toastContext, R.string.toast_share_file_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun resolveContentUriMimeType(context: Context, uri: Uri): String {
+        val resolver = context.contentResolver
+        val directMime = runCatching { resolver.getType(uri) }.getOrNull()
+        if (!directMime.isNullOrBlank() && !directMime.equals("application/octet-stream", ignoreCase = true)) {
+            return directMime
+        }
+        val displayName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+        val ext = displayName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
+        if (ext.isNotEmpty()) {
+            val mimeFromExt = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: resolveFallbackMimeType(ext)
+            if (mimeFromExt != "*/*") {
+                return mimeFromExt
+            }
+        }
+        return directMime ?: "*/*"
+    }
+
+    private class FileNotFoundError : Exception()
+
+    private fun prepareLocalFileForSharing(context: Context, filePath: String): Result<Pair<Uri, String>> {
+        val file = File(filePath)
+        if (!file.exists() || !file.isFile) {
+            return Result.failure(FileNotFoundError())
+        }
+        val uri = resolveShareableUri(context, file)
+            ?: return Result.failure(IllegalStateException("Unable to resolve FileProvider URI"))
+        return Result.success(uri to getMimeType(file))
     }
 
     /**
      * Menghasilkan URI [FileProvider] apabila [file] berada di dalam root yang dikonfigurasi
-     * (`Download/` atau penyimpanan aplikasi), atau membuat salinan sementara khusus berbagi di
-     * `cache/shared_media/` untuk berkas dari folder kustom di luar cakupan FileProvider.
+     * (`Download/SwiftGrab/` atau penyimpanan aplikasi), atau membuat salinan sementara khusus
+     * berbagi di `cache/shared_media/` untuk berkas eksternal di luar cakupan FileProvider
+     * sambil menolak berkas internal privat aplikasi.
      */
-    private fun resolveShareableUri(context: Context, file: File): Uri? {
+    internal fun resolveShareableUri(context: Context, file: File): Uri? {
+        if (!file.exists() || !file.isFile) return null
         return try {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (_: IllegalArgumentException) {
+            if (!isSafeToCopyToShareCache(context, file)) {
+                Log.w(TAG, "Blocked copying restricted path to shared_media cache")
+                return null
+            }
             try {
                 val shareCacheDir = File(context.cacheDir, SHARED_MEDIA_DIR).apply {
-                    if (exists()) {
-                        listFiles()?.forEach { it.delete() }
-                    } else {
+                    if (!exists()) {
                         mkdirs()
+                    } else {
+                        pruneExpiredCacheFiles(this)
                     }
                 }
-                val cacheCopy = File(shareCacheDir, file.name)
-                FileInputStream(file).use { input ->
-                    FileOutputStream(cacheCopy).use { output ->
-                        input.copyTo(output)
+                val cacheFileName = buildStableCacheFileName(file)
+                val cacheCopy = File(shareCacheDir, cacheFileName)
+                if (!cacheCopy.exists() || cacheCopy.length() != file.length()) {
+                    val tempCopy = File(shareCacheDir, "$cacheFileName.tmp")
+                    FileInputStream(file).use { input ->
+                        FileOutputStream(tempCopy).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (!tempCopy.renameTo(cacheCopy)) {
+                        tempCopy.copyTo(cacheCopy, overwrite = true)
+                        tempCopy.delete()
                     }
                 }
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheCopy)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to prepare shared_media cache copy: ${e.message}")
                 null
             }
         } catch (_: Exception) {
@@ -146,14 +241,61 @@ object FileSharingHelper {
         }
     }
 
+    internal fun isSafeToCopyToShareCache(context: Context, file: File): Boolean {
+        val canonicalPath = runCatching { file.canonicalPath.replace('\\', '/') }.getOrNull() ?: return false
+        val posixPath = if (canonicalPath.length >= 2 && canonicalPath[1] == ':') {
+            canonicalPath.substring(2)
+        } else {
+            canonicalPath
+        }
+        for (prefix in FORBIDDEN_COPY_PREFIXES) {
+            if (canonicalPath == prefix ||
+                canonicalPath.startsWith("$prefix/") ||
+                posixPath == prefix ||
+                posixPath.startsWith("$prefix/")
+            ) {
+                return false
+            }
+        }
+        val privateRoots = buildList {
+            runCatching { context.dataDir }.getOrNull()?.let { add(it) }
+            runCatching { context.filesDir }.getOrNull()?.let { add(it) }
+            runCatching { context.cacheDir }.getOrNull()?.let { add(it) }
+            runCatching { context.codeCacheDir }.getOrNull()?.let { add(it) }
+            runCatching { context.noBackupFilesDir }.getOrNull()?.let { add(it) }
+        }.mapNotNull { runCatching { it.canonicalPath.replace('\\', '/').trimEnd('/') }.getOrNull() }
+
+        return privateRoots.none { root ->
+            canonicalPath == root || canonicalPath.startsWith("$root/")
+        }
+    }
+
+    internal fun pruneExpiredCacheFiles(shareCacheDir: File, nowMs: Long = System.currentTimeMillis()) {
+        shareCacheDir.listFiles()?.forEach { child ->
+            if (child.isFile && nowMs - child.lastModified() > SHARED_MEDIA_TTL_MS) {
+                child.delete()
+            }
+        }
+    }
+
+    private fun buildStableCacheFileName(file: File): String {
+        val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .take(6)
+            .joinToString("") { "%02x".format(it) }
+        val safeName = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "${digest}_$safeName"
+    }
+
     private fun getMimeType(file: File): String {
-        val extension = file.extension.lowercase()
+        val extension = file.extension.lowercase(Locale.ROOT)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
         return mime ?: resolveFallbackMimeType(extension)
     }
 
     internal fun resolveFallbackMimeType(extension: String): String {
-        return when (extension.lowercase()) {
+        return when (extension.lowercase(Locale.ROOT)) {
             "mp4" -> "video/mp4"
             "mkv" -> "video/x-matroska"
             "webm" -> "video/webm"

@@ -1,0 +1,148 @@
+package com.example.swiftgrab.data
+
+import android.app.Application
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.swiftgrab.data.db.AppDatabase
+import com.example.swiftgrab.data.db.DownloadDao
+import com.example.swiftgrab.data.db.DownloadStatus
+import com.example.swiftgrab.data.db.DownloadTaskEntity
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class DownloadDaoTest {
+
+    private lateinit var db: AppDatabase
+    private lateinit var dao: DownloadDao
+
+    @Before
+    fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = db.downloadDao()
+    }
+
+    @After
+    fun teardown() {
+        db.close()
+    }
+
+    @Test
+    fun `markCompleted does not overwrite canceled task`() = runBlocking {
+        val canceled = DownloadTaskEntity(
+            id = "task-canceled",
+            url = "https://youtube.com/watch?v=c1",
+            title = "Canceled Video",
+            status = DownloadStatus.CANCELED
+        )
+        dao.upsertTask(canceled)
+
+        dao.markCompleted(
+            id = "task-canceled",
+            outputPath = "/sdcard/Download/SwiftGrab/c1.mp4",
+            totalBytes = 1024L
+        )
+
+        val stored = dao.getTaskById("task-canceled")
+        assertNotNull(stored)
+        assertEquals(DownloadStatus.CANCELED, stored!!.status)
+        assertNull(stored.outputPath)
+    }
+
+    @Test
+    fun `reconcileDownloadingTasksNotIn pauses only orphaned downloading tasks`() = runBlocking {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "active-1",
+                url = "https://youtube.com/watch?v=1",
+                title = "Active",
+                status = DownloadStatus.DOWNLOADING
+            )
+        )
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "orphan-1",
+                url = "https://youtube.com/watch?v=2",
+                title = "Orphan",
+                status = DownloadStatus.DOWNLOADING,
+                speed = "2.0 MB/s",
+                eta = "00:12"
+            )
+        )
+
+        val changed = dao.reconcileDownloadingTasksNotIn(activeTaskIds = setOf("active-1"))
+        assertEquals(1, changed)
+        assertEquals(DownloadStatus.DOWNLOADING, dao.getTaskById("active-1")?.status)
+
+        val orphan = dao.getTaskById("orphan-1")!!
+        assertEquals(DownloadStatus.PAUSED, orphan.status)
+        assertEquals("", orphan.speed)
+        assertEquals("", orphan.eta)
+    }
+
+    @Test
+    fun `flushProgressAndReconcileToPaused saves latest progress before pausing`() = runBlocking {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "flush-1",
+                url = "https://youtube.com/watch?v=f1",
+                title = "Flushable",
+                status = DownloadStatus.DOWNLOADING,
+                progress = 10f,
+                downloadedBytes = 100L,
+                totalBytes = 1000L
+            )
+        )
+
+        val updated = dao.flushProgressAndReconcileToPaused(
+            id = "flush-1",
+            progress = 72.5f,
+            downloadedBytes = 725L,
+            totalBytes = 1000L
+        )
+
+        assertEquals(1, updated)
+        val stored = dao.getTaskById("flush-1")!!
+        assertEquals(DownloadStatus.PAUSED, stored.status)
+        assertEquals(72.5f, stored.progress, 0.01f)
+        assertEquals(725L, stored.downloadedBytes)
+    }
+
+    @Test
+    fun `upsertTask and deleteCompletedTasks manage lifecycle accurately`() = runBlocking {
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "done-1",
+                url = "https://youtube.com/watch?v=d1",
+                title = "Done",
+                status = DownloadStatus.COMPLETED,
+                presetName = "HIGH_QUALITY_1080P"
+            )
+        )
+        dao.upsertTask(
+            DownloadTaskEntity(
+                id = "queued-1",
+                url = "https://youtube.com/watch?v=q1",
+                title = "Queued",
+                status = DownloadStatus.QUEUED
+            )
+        )
+
+        dao.deleteCompletedTasks()
+        val remaining = dao.observeAllTasks().first()
+        assertEquals(listOf("queued-1"), remaining.map { it.id })
+    }
+}

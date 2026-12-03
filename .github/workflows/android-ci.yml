@@ -6,14 +6,18 @@ on:
   pull_request:
     branches: [ "main" ]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build & Verify Debug APK
+    name: Build & Verify Debug + Release Smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout Repository
@@ -39,6 +43,21 @@ jobs:
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Smoke Test Release APK (R8)
+        run: ./gradlew assembleRelease -PallowDebugReleaseSigning=true --no-daemon
+
+      - name: Upload Test & Lint Reports on Failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: SwiftGrab-ci-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.sarif
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v7

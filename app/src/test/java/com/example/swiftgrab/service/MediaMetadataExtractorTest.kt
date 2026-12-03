@@ -92,6 +92,7 @@ class MediaMetadataExtractorTest {
         val cmdNoCookies = requestNoCookies.buildCommand()
         assertTrue(cmdNoCookies.contains("--dump-single-json"))
         assertTrue(cmdNoCookies.contains("--no-download"))
+        assertTrue(cmdNoCookies.contains("--no-playlist"))
         assertTrue(cmdNoCookies.contains("--flat-playlist"))
         assertTrue(cmdNoCookies.contains("--no-warnings"))
         assertTrue(cmdNoCookies.contains("--no-update"))

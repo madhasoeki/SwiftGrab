@@ -31,6 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -59,15 +63,21 @@ fun ClipboardSuggestionBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var lastValidUrl by remember { mutableStateOf(url?.takeIf { it.isNotBlank() }) }
+    if (!url.isNullOrBlank()) {
+        lastValidUrl = url
+    }
+
     AnimatedVisibility(
         visible = !url.isNullOrBlank(),
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
         modifier = modifier
     ) {
-        if (url != null) {
-            val domain = UrlValidator.extractDomain(url)
-            val displayDomain = domain.ifBlank { url }
+        val renderUrl = lastValidUrl
+        if (!renderUrl.isNullOrBlank()) {
+            val domain = remember(renderUrl) { UrlValidator.extractDomain(renderUrl) }
+            val displayDomain = domain.ifBlank { renderUrl }
             val accentColor = MaterialTheme.colorScheme.primary
 
             Surface(
@@ -151,7 +161,7 @@ fun ClipboardSuggestionBanner(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Button(
-                            onClick = { onDownloadVideo(url) },
+                            onClick = { onDownloadVideo(renderUrl) },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -177,7 +187,7 @@ fun ClipboardSuggestionBanner(
                         }
 
                         FilledTonalButton(
-                            onClick = { onDownloadAudio(url) },
+                            onClick = { onDownloadAudio(renderUrl) },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,

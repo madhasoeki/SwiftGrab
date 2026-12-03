@@ -15,12 +15,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.example.swiftgrab.R
 import com.example.swiftgrab.SwiftGrabApp
 import com.example.swiftgrab.ui.theme.SwiftGrabTheme
 import com.example.swiftgrab.update.AppUpdateManager
 import com.example.swiftgrab.util.FileSharingHelper
 import com.example.swiftgrab.util.UrlValidator
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -47,17 +49,27 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        requestNotificationPermissionIfNeeded()
-        requestLegacyStoragePermissionIfNeeded()
-        handleIntent(intent)
+        if (savedInstanceState == null) {
+            requestNotificationPermissionIfNeeded()
+            requestLegacyStoragePermissionIfNeeded()
+            handleIntent(intent)
+        }
         viewModel.checkForAppUpdate(manual = false)
 
         setContent {
             SwiftGrabTheme {
                 MainRoute(
                     viewModel = viewModel,
-                    onOpenFile = { path -> FileSharingHelper.openFile(this@MainActivity, path) },
-                    onShareFile = { path -> FileSharingHelper.shareFile(this@MainActivity, path) }
+                    onOpenFile = { path ->
+                        lifecycleScope.launch {
+                            FileSharingHelper.openFileAsync(this@MainActivity, path)
+                        }
+                    },
+                    onShareFile = { path ->
+                        lifecycleScope.launch {
+                            FileSharingHelper.shareFileAsync(this@MainActivity, path)
+                        }
+                    }
                 )
             }
         }
@@ -76,6 +88,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(AppUpdateManager.EXTRA_SHOW_UPDATE_DIALOG, false) == true) {
+            intent.removeExtra(AppUpdateManager.EXTRA_SHOW_UPDATE_DIALOG)
             viewModel.showUpdateDialogOrCheck()
         }
     }

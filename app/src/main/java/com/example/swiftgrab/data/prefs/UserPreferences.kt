@@ -32,6 +32,7 @@ interface DownloadPreferences {
     fun setLastHandledClipboardUrl(url: String?)
     fun getCustomDownloadPath(): String?
     fun getCustomDownloadUri(): String?
+    fun setCustomDownloadLocation(path: String?, uri: String?): Boolean
     fun clearCustomDownloadDir(): Boolean
     fun saveActiveApkDownload(downloadId: Long, releaseTag: String): Boolean
     fun getActiveApkDownload(): Pair<Long, String>?
@@ -46,9 +47,20 @@ class UserPreferences(context: Context) : DownloadPreferences {
     private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val folderMutationLock = Any()
 
     private val _settings = MutableStateFlow(readSettings())
     override val settings: StateFlow<SwiftGrabSettings> = _settings.asStateFlow()
+
+    private val prefChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key in SETTINGS_KEYS || key == null) {
+            _settings.value = readSettings()
+        }
+    }
+
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(prefChangeListener)
+    }
 
     override fun isInstantShareMode(): Boolean =
         prefs.getBoolean(KEY_INSTANT_SHARE_MODE, true)
@@ -114,58 +126,80 @@ class UserPreferences(context: Context) : DownloadPreferences {
         return committed
     }
 
-    fun setCustomDownloadLocation(path: String?, uri: String?): Boolean {
-        val previousUri = getCustomDownloadUri()
+    override fun setCustomDownloadLocation(path: String?, uri: String?): Boolean {
+        val previousUri: String?
         val cleanPath = path?.takeIf { it.isNotBlank() }
         val cleanUri = uri?.takeIf { it.isNotBlank() }
-        val editor = prefs.edit()
-        if (cleanPath == null) editor.remove(KEY_CUSTOM_DOWNLOAD_PATH)
-        else editor.putString(KEY_CUSTOM_DOWNLOAD_PATH, cleanPath)
+        val committed = synchronized(folderMutationLock) {
+            previousUri = getCustomDownloadUri()
+            val editor = prefs.edit()
+            if (cleanPath == null) editor.remove(KEY_CUSTOM_DOWNLOAD_PATH)
+            else editor.putString(KEY_CUSTOM_DOWNLOAD_PATH, cleanPath)
 
-        if (cleanUri == null) editor.remove(KEY_CUSTOM_DOWNLOAD_URI)
-        else editor.putString(KEY_CUSTOM_DOWNLOAD_URI, cleanUri)
+            if (cleanUri == null) editor.remove(KEY_CUSTOM_DOWNLOAD_URI)
+            else editor.putString(KEY_CUSTOM_DOWNLOAD_URI, cleanUri)
 
-        val committed = editor.commit()
-        if (committed) {
-            _settings.update {
-                it.copy(
-                    customDownloadPath = cleanPath,
-                    customDownloadUri = cleanUri
-                )
+            val ok = editor.commit()
+            if (ok) {
+                _settings.update {
+                    it.copy(
+                        customDownloadPath = cleanPath,
+                        customDownloadUri = cleanUri
+                    )
+                }
             }
-            if (shouldReleasePreviousUri(previousUri, cleanUri)) {
-                StorageHelper.releasePersistablePermission(appContext, previousUri)
-            }
+            ok
+        }
+        if (committed && shouldReleasePreviousUri(previousUri, cleanUri)) {
+            StorageHelper.releasePersistablePermission(appContext, previousUri)
         }
         return committed
     }
 
     override fun clearCustomDownloadDir(): Boolean {
-        val previousUri = getCustomDownloadUri()
-        val editor = prefs.edit()
-        editor.remove(KEY_CUSTOM_DOWNLOAD_PATH)
-        editor.remove(KEY_CUSTOM_DOWNLOAD_URI)
-        val cleared = editor.commit()
-        if (cleared) {
-            _settings.update {
-                it.copy(
-                    customDownloadPath = null,
-                    customDownloadUri = null
-                )
+        val previousUri: String?
+        val cleared = synchronized(folderMutationLock) {
+            previousUri = getCustomDownloadUri()
+            val editor = prefs.edit()
+            editor.remove(KEY_CUSTOM_DOWNLOAD_PATH)
+            editor.remove(KEY_CUSTOM_DOWNLOAD_URI)
+            val ok = editor.commit()
+            if (ok) {
+                _settings.update {
+                    it.copy(
+                        customDownloadPath = null,
+                        customDownloadUri = null
+                    )
+                }
             }
-            if (shouldReleasePreviousUri(previousUri, null)) {
-                StorageHelper.releasePersistablePermission(appContext, previousUri)
-            }
+            ok
+        }
+        if (cleared && shouldReleasePreviousUri(previousUri, null)) {
+            StorageHelper.releasePersistablePermission(appContext, previousUri)
         }
         return cleared
     }
 
     @android.annotation.SuppressLint("UseKtx")
     override fun saveActiveApkDownload(downloadId: Long, releaseTag: String): Boolean {
+        return saveActiveApkDownload(downloadId, releaseTag, checksumsUrl = null, apkFileName = null)
+    }
+
+    @android.annotation.SuppressLint("UseKtx")
+    fun saveActiveApkDownload(
+        downloadId: Long,
+        releaseTag: String,
+        checksumsUrl: String?,
+        apkFileName: String?
+    ): Boolean {
         if (downloadId <= 0L || releaseTag.isBlank()) return false
         val editor = prefs.edit()
         editor.putLong(KEY_ACTIVE_APK_DOWNLOAD_ID, downloadId)
         editor.putString(KEY_ACTIVE_APK_RELEASE_TAG, releaseTag)
+        if (checksumsUrl.isNullOrBlank()) editor.remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
+        else editor.putString(KEY_ACTIVE_APK_CHECKSUMS_URL, checksumsUrl)
+        if (apkFileName.isNullOrBlank()) editor.remove(KEY_ACTIVE_APK_FILE_NAME)
+        else editor.putString(KEY_ACTIVE_APK_FILE_NAME, apkFileName)
         return editor.commit()
     }
 
@@ -175,10 +209,17 @@ class UserPreferences(context: Context) : DownloadPreferences {
         return if (id > 0L && !tag.isNullOrBlank()) id to tag else null
     }
 
+    fun getActiveApkVerificationMeta(): Pair<String?, String?> {
+        return prefs.getString(KEY_ACTIVE_APK_CHECKSUMS_URL, null) to
+            prefs.getString(KEY_ACTIVE_APK_FILE_NAME, null)
+    }
+
     override fun clearActiveApkDownload() {
-        prefs.edit {
+        prefs.edit(commit = true) {
             remove(KEY_ACTIVE_APK_DOWNLOAD_ID)
             remove(KEY_ACTIVE_APK_RELEASE_TAG)
+            remove(KEY_ACTIVE_APK_CHECKSUMS_URL)
+            remove(KEY_ACTIVE_APK_FILE_NAME)
         }
     }
 
@@ -202,6 +243,16 @@ class UserPreferences(context: Context) : DownloadPreferences {
         private const val KEY_CUSTOM_DOWNLOAD_URI = "custom_download_uri"
         private const val KEY_ACTIVE_APK_DOWNLOAD_ID = "active_apk_download_id"
         private const val KEY_ACTIVE_APK_RELEASE_TAG = "active_apk_release_tag"
+        private const val KEY_ACTIVE_APK_CHECKSUMS_URL = "active_apk_checksums_url"
+        private const val KEY_ACTIVE_APK_FILE_NAME = "active_apk_file_name"
+
+        private val SETTINGS_KEYS = setOf(
+            KEY_INSTANT_SHARE_MODE,
+            KEY_DEFAULT_PRESET,
+            KEY_AUTO_START_CLIPBOARD,
+            KEY_CUSTOM_DOWNLOAD_PATH,
+            KEY_CUSTOM_DOWNLOAD_URI
+        )
 
         internal fun shouldReleasePreviousUri(previousUri: String?, newUri: String?): Boolean {
             return !previousUri.isNullOrBlank() && previousUri != newUri

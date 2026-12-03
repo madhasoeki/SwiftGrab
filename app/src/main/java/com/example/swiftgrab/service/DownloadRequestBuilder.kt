@@ -1,5 +1,6 @@
 package com.example.swiftgrab.service
 
+import com.example.swiftgrab.BuildConfig
 import com.example.swiftgrab.data.prefs.DownloadPreset
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
@@ -15,7 +16,8 @@ object DownloadRequestBuilder {
         outputDir: File,
         audioOnly: Boolean = false,
         cookiesFile: File? = null,
-        extraOptions: Map<String, String> = emptyMap()
+        extraOptions: Map<String, String> = emptyMap(),
+        verbose: Boolean = BuildConfig.DEBUG
     ): YoutubeDLRequest {
         val preset = if (audioOnly) DownloadPreset.AUDIO_ONLY else DownloadPreset.BEST_VIDEO
         return build(
@@ -23,7 +25,8 @@ object DownloadRequestBuilder {
             outputDir = outputDir,
             preset = preset,
             cookiesFile = cookiesFile,
-            extraOptions = extraOptions
+            extraOptions = extraOptions,
+            verbose = verbose
         )
     }
 
@@ -35,18 +38,25 @@ object DownloadRequestBuilder {
         outputDir: File,
         preset: DownloadPreset,
         cookiesFile: File? = null,
-        extraOptions: Map<String, String> = emptyMap()
+        extraOptions: Map<String, String> = emptyMap(),
+        verbose: Boolean = BuildConfig.DEBUG
     ): YoutubeDLRequest {
         return YoutubeDLRequest(url).apply {
             addOption("--no-mtime")
-            addOption("-v")
+            if (verbose) {
+                addOption("-v")
+            }
             addOption("--newline")
             addOption("--continue")
             addOption("--no-update")
+            addOption("--no-playlist")
+            addOption("--windows-filenames")
 
-            // Aria2c multi-connection acceleration & robust chunk resumption
+            // Aria2c multi-connection acceleration for HTTP/HTTPS, native downloader for HLS/DASH streams
             addOption("--downloader", "libaria2c.so")
-            addOption("--downloader-args", "aria2c:\"-c -x 8 -s 8 -k 1M --file-allocation=none\"")
+            addOption("--downloader", "dash,m3u8:native")
+            addOption("-N", "4")
+            addOption("--downloader-args", "aria2c:-c -x 8 -s 8 -k 1M --file-allocation=none --summary-interval=1")
 
             // Attach user session cookies (e.g. for age-restricted / sensitive content on X/Twitter)
             if (cookiesFile != null && cookiesFile.exists() && cookiesFile.length() > 0L) {

@@ -71,11 +71,11 @@ sealed interface QuickFormatMetadataState {
 fun QuickFormatSheet(
     url: String,
     selectedPreset: DownloadPreset,
-    metadataState: QuickFormatMetadataState = QuickFormatMetadataState.Unavailable,
     onSelectPreset: (DownloadPreset) -> Unit,
     onStartDownload: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    metadataState: QuickFormatMetadataState = QuickFormatMetadataState.Unavailable
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -110,7 +110,7 @@ internal fun QuickFormatSheetContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val domain = UrlValidator.extractDomain(url)
+    val domain = remember(url) { UrlValidator.extractDomain(url) }
 
     Column(
         modifier = modifier
@@ -426,11 +426,15 @@ internal fun PreviewThumbnail(
             modifier = Modifier.fillMaxSize()
         ) {
             if (!thumbnailUrl.isNullOrBlank() && !imageLoadFailed) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val context = LocalContext.current
+                val imageRequest = remember(context, thumbnailUrl) {
+                    ImageRequest.Builder(context)
                         .data(thumbnailUrl)
                         .crossfade(true)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onSuccess = { onImageSuccess() },

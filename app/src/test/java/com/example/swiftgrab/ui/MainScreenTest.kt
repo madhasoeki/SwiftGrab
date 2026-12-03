@@ -51,7 +51,6 @@ class MainScreenTest {
             SwiftGrabTheme {
                 MainScreen(
                     uiState = uiState,
-                    ytDlpVersion = "2026.03.01",
                     onSetFilter = onSetFilter,
                     onDownloadVideoFromBanner = onDownloadVideoFromBanner,
                     onDownloadAudioFromBanner = onDownloadAudioFromBanner,
@@ -121,7 +120,8 @@ class MainScreenTest {
                 isEngineReady = true,
                 activeFilter = TaskFilter.COMPLETED,
                 tasks = listOf(sampleTask("1", "Active Video", DownloadStatus.DOWNLOADING)),
-                filteredTasks = emptyList()
+                filteredTasks = emptyList(),
+                taskCounts = TaskCounts(all = 1, active = 1)
             )
         )
 
@@ -149,7 +149,8 @@ class MainScreenTest {
                 isEngineReady = true,
                 activeFilter = TaskFilter.ACTIVE,
                 tasks = tasks,
-                filteredTasks = tasks.take(3)
+                filteredTasks = tasks.take(3),
+                taskCounts = TaskCounts(all = 6, active = 3, completed = 1, failed = 2)
             ),
             onSetFilter = { selectedFilter = it },
             onClearCompletedTasks = { clearCompletedClicked = true }
@@ -219,7 +220,8 @@ class MainScreenTest {
             uiState = DownloadUiState(
                 isEngineReady = true,
                 tasks = listOf(activeTask, completedTask, failedTask),
-                filteredTasks = listOf(activeTask, completedTask, failedTask)
+                filteredTasks = listOf(activeTask, completedTask, failedTask),
+                taskCounts = TaskCounts(all = 3, active = 1, completed = 1, failed = 1)
             ),
             onPauseTask = { pausedId = it },
             onOpenFile = { openedPath = it },

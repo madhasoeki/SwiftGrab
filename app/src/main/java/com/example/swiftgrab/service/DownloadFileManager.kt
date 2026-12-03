@@ -21,7 +21,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
 
 data class FinalizedDownload(
     val outputPath: String,
@@ -36,22 +36,20 @@ object DownloadFileManager {
     private const val FOLDER_NAME = "SwiftGrab"
     private const val COPY_BUFFER_SIZE = 32 * 1024
     private val exportLock = Any()
-    private val taskExportLocks = ConcurrentHashMap<String, Any>()
-    private val canceledExportTasks = ConcurrentHashMap.newKeySet<String>()
 
     internal fun getTaskLock(taskId: String): Any =
-        taskExportLocks.getOrPut(taskId) { Any() }
+        StagingDirectoryManager.getTaskLock(taskId)
 
     fun markTaskCanceled(taskId: String) {
-        canceledExportTasks.add(taskId)
+        StagingDirectoryManager.markTaskCanceled(taskId)
     }
 
     fun clearTaskCanceled(taskId: String) {
-        canceledExportTasks.remove(taskId)
+        StagingDirectoryManager.clearTaskCanceled(taskId)
     }
 
     fun isTaskCanceled(taskId: String): Boolean =
-        canceledExportTasks.contains(taskId)
+        StagingDirectoryManager.isTaskCanceled(taskId)
 
     /**
      * Direktori publik bawaan untuk unduhan SwiftGrab:
@@ -87,7 +85,7 @@ object DownloadFileManager {
         }
         val allowedRoots = buildList {
             try {
-                add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).canonicalPath)
+                add(getDefaultDownloadDir().canonicalPath)
             } catch (_: Exception) {}
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
                 runCatching { add(it.canonicalPath) }
@@ -149,59 +147,17 @@ object DownloadFileManager {
      * Disimpan di penyimpanan internal aplikasi agar yt-dlp dan aria2c selalu memiliki izin tulis penuh,
      * dengan fallback ke tata letak staging lama agar tugas yang dijeda sebelum pembaruan tetap bisa dilanjutkan.
      */
-    fun getStagingDir(context: Context, taskId: String): File {
-        val legacyDownloadStaging = safeStagingDir(getDownloadDir(context), taskId)
-        if (legacyDownloadStaging.exists()) {
-            return legacyDownloadStaging
-        }
+    fun getStagingDir(context: Context, taskId: String): File =
+        StagingDirectoryManager.getStagingDir(context, taskId, ::getDefaultDownloadDir)
 
-        val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        val previousLayoutStaging = safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId)
-        if (previousLayoutStaging.exists()) {
-            return previousLayoutStaging
-        }
-
-        val staging = safeStagingDir(File(appDownloadsBase, "staging"), taskId)
-        if (!staging.exists()) {
-            staging.mkdirs()
-        }
-        return staging
-    }
+    internal fun candidateStagingDirs(context: Context, taskId: String): List<File> =
+        StagingDirectoryManager.candidateStagingDirs(context, taskId, ::getDefaultDownloadDir)
 
     /**
      * Menghapus semua berkas unduhan sementara (.part, .aria2, .ytdl, dll.) untuk tugas yang dibatalkan.
      */
     fun cleanupTemporaryFiles(context: Context, taskId: String) {
-        synchronized(getTaskLock(taskId)) {
-            try {
-                val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                    ?: File(context.filesDir, "downloads")
-                val dirsToDelete = listOf(
-                    safeStagingDir(File(appDownloadsBase, "staging"), taskId),
-                    safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId),
-                    safeStagingDir(getDownloadDir(context), taskId)
-                )
-                for (stagingDir in dirsToDelete) {
-                    if (stagingDir.exists()) {
-                        stagingDir.deleteRecursively()
-                        Log.d(TAG, "Deleted staging directory for task: $taskId (${stagingDir.absolutePath})")
-                    }
-                }
-
-                // Bersihkan berkas sisa di direktori unduhan jika ada
-                val downloadDir = getDownloadDir(context)
-                downloadDir.listFiles { file ->
-                    file.name.contains(taskId) && (
-                        file.name.endsWith(".part") ||
-                            file.name.endsWith(".aria2") ||
-                            file.name.endsWith(".ytdl")
-                        )
-                }?.forEach { it.delete() }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cleaning up temporary files for task: $taskId", e)
-            }
-        }
+        StagingDirectoryManager.cleanupTemporaryFiles(context, taskId, ::getDefaultDownloadDir)
     }
 
     /**
@@ -228,18 +184,8 @@ object DownloadFileManager {
         }
     }
 
-    internal fun safeStagingDir(baseDir: File, taskId: String): File {
-        require(taskId.isNotBlank() && !taskId.contains('/') && !taskId.contains('\\') && !taskId.contains("..")) {
-            "Invalid taskId for staging directory"
-        }
-        val child = File(baseDir, ".staging_$taskId")
-        val baseCanonical = baseDir.canonicalFile
-        val childCanonical = child.canonicalFile
-        require(childCanonical.parentFile == baseCanonical) {
-            "Staging directory escaped base directory"
-        }
-        return child
-    }
+    internal fun safeStagingDir(baseDir: File, taskId: String): File =
+        StagingDirectoryManager.safeStagingDir(baseDir, taskId)
 
     /**
      * Memindahkan berkas media selesai ke direktori unduhan akhir dan memicu pemindaian media.
@@ -273,14 +219,13 @@ object DownloadFileManager {
             throw CancellationException("Download canceled before export")
         }
 
-        val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        val stagingDir = safeStagingDir(File(appDownloadsBase, "staging"), taskId).takeIf { it.exists() }
-            ?: safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId).takeIf { it.exists() }
-            ?: safeStagingDir(getDownloadDir(context), taskId).takeIf { it.exists() }
-            ?: return null
-
-        val completed = findCompletedMediaFile(stagingDir) ?: return null
+        val candidateMatches = candidateStagingDirs(context, taskId)
+            .asSequence()
+            .filter { it.exists() }
+            .mapNotNull { dir -> findCompletedMediaFile(dir)?.let { file -> dir to file } }
+            .firstOrNull() ?: return null
+        val stagingDir = candidateMatches.first
+        val completed = candidateMatches.second
         val fileSize = completed.length()
         val displayName = completed.name
 
@@ -423,7 +368,7 @@ object DownloadFileManager {
                     stagingDir.deleteRecursively()
                     resultFile
                 } else {
-                    if (completed.exists()) {
+                    if (allocatedTarget.exists()) {
                         allocatedTarget.delete()
                     }
                     null
@@ -435,7 +380,7 @@ object DownloadFileManager {
         } catch (e: Exception) {
             Log.w(TAG, "Direct file move failed for ${targetDir.absolutePath}: ${e.message}")
             allocatedTarget?.let {
-                if (it.exists() && completed.exists()) {
+                if (it.exists()) {
                     it.delete()
                 }
             }
@@ -443,7 +388,6 @@ object DownloadFileManager {
         }
 
         if (moved != null) {
-            scanMediaFile(context, moved)
             return FinalizedDownload(
                 outputPath = moved.absolutePath,
                 fileSize = moved.length().takeIf { it > 0L } ?: fileSize,
@@ -462,8 +406,6 @@ object DownloadFileManager {
     ): FinalizedDownload {
         val resolvedPath = StorageHelper.resolvePathFromDocumentUri(context, docUri)
         if (resolvedPath != null) {
-            // Pindai hanya jika URI SAF dipetakan ke path sistem berkas lokal (bukan content:// URI).
-            scanMediaPath(context, resolvedPath)
             val resolvedFile = File(resolvedPath)
             if (
                 resolvedFile.exists() &&
@@ -547,17 +489,10 @@ object DownloadFileManager {
         }
     }
 
-    internal fun findCompletedMediaFile(stagingDir: File): File? {
-        if (!stagingDir.exists()) return null
-        val mediaFiles = stagingDir.listFiles { file ->
-            file.isFile &&
-                !file.name.endsWith(".part") &&
-                !file.name.endsWith(".aria2") &&
-                !file.name.endsWith(".ytdl") &&
-                !file.name.endsWith(".temp")
-        } ?: return null
-        return mediaFiles.maxByOrNull { it.lastModified() }
-    }
+    private const val MAX_UNIQUE_FILENAME_ATTEMPTS = 10_000
+
+    internal fun findCompletedMediaFile(stagingDir: File): File? =
+        StagingDirectoryManager.findCompletedMediaFile(stagingDir)
 
     /**
      * Memilih nama berkas target unik secara non-destruktif tanpa menimpa berkas yang sudah ada.
@@ -605,15 +540,14 @@ object DownloadFileManager {
             val extSuffix = if (dotIndex > 0) ".${fileName.substring(dotIndex + 1)}" else ""
             val timestamp = timestampProvider()
 
-            var counter = 0
-            while (true) {
+            for (counter in 0 until MAX_UNIQUE_FILENAME_ATTEMPTS) {
                 val suffix = if (counter == 0) "_$timestamp" else "_${timestamp}_$counter"
                 val candidate = File(targetDir, "$nameWithoutExt$suffix$extSuffix")
                 if (candidate.createNewFile()) {
                     return candidate
                 }
-                counter++
             }
+            throw IOException("Unable to reserve unique filename in ${targetDir.absolutePath}")
         }
     }
 
@@ -655,7 +589,7 @@ object DownloadFileManager {
             source.delete()
             return destination
         } catch (t: Throwable) {
-            if (destination.exists() && (source.exists() || t is CancellationException)) {
+            if (destination.exists()) {
                 destination.delete()
             }
             throw t
@@ -788,7 +722,7 @@ object DownloadFileManager {
     }
 
     private fun resolveMimeType(file: File): String {
-        val ext = file.extension.lowercase()
+        val ext = file.extension.lowercase(Locale.ROOT)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         return when {
             mime != null -> mime

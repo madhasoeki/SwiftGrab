@@ -6,7 +6,9 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
+import androidx.lifecycle.lifecycleScope
 import com.example.swiftgrab.util.FileSharingHelper
+import kotlinx.coroutines.launch
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -20,24 +22,31 @@ class NotificationFileActionActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIntent(intent)
-        finish()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
-        finish()
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent == null) return
+        if (intent == null) {
+            finish()
+            return
+        }
 
         val action = intent.action
-        if (!isSupportedAction(action)) return
+        if (!isSupportedAction(action)) {
+            finish()
+            return
+        }
 
         val filePath = intent.getStringExtra(EXTRA_FILE_PATH)
-        if (filePath.isNullOrBlank()) return
+        if (filePath.isNullOrBlank()) {
+            finish()
+            return
+        }
 
         if (intent.hasExtra(EXTRA_NOTIFICATION_ID)) {
             val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
@@ -45,9 +54,15 @@ class NotificationFileActionActivity : ComponentActivity() {
             notificationManager?.cancel(notificationId)
         }
 
-        when (action) {
-            ACTION_OPEN_FILE -> FileSharingHelper.openFile(this, filePath)
-            ACTION_SHARE_FILE -> FileSharingHelper.shareFile(this, filePath)
+        lifecycleScope.launch {
+            try {
+                when (action) {
+                    ACTION_OPEN_FILE -> FileSharingHelper.openFileAsync(this@NotificationFileActionActivity, filePath)
+                    ACTION_SHARE_FILE -> FileSharingHelper.shareFileAsync(this@NotificationFileActionActivity, filePath)
+                }
+            } finally {
+                finish()
+            }
         }
     }
 

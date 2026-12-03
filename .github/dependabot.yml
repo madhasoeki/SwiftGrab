@@ -7,6 +7,22 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    groups:
+      androidx:
+        patterns:
+          - "androidx.*"
+        exclude-patterns:
+          - "androidx.compose.*"
+          - "androidx.test.*"
+      compose:
+        patterns:
+          - "androidx.compose.*"
+      testing:
+        patterns:
+          - "junit:*"
+          - "androidx.test.*"
+          - "org.robolectric:*"
+          - "org.jetbrains.kotlinx:kotlinx-coroutines-test"
     labels:
       - "dependencies"
       - "gradle"

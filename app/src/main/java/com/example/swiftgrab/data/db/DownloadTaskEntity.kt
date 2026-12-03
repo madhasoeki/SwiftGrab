@@ -25,7 +25,14 @@ enum class DownloadStatus {
 /**
  * Room entity representing a single media download task.
  */
-@Entity(tableName = "download_tasks", indices = [Index("status"), Index("createdAt")])
+@Entity(
+    tableName = "download_tasks",
+    indices = [
+        Index("status"),
+        Index("createdAt"),
+        Index(value = ["status", "createdAt"])
+    ]
+)
 data class DownloadTaskEntity(
     @PrimaryKey
     val id: String,
@@ -44,5 +51,6 @@ data class DownloadTaskEntity(
     val outputPath: String? = null,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = createdAt,
+    val presetName: String? = null
 )

@@ -57,6 +57,9 @@ class DownloadRepository(
             clearLiveProgress(task.id)
         }
         downloadDao.upsertTask(task)
+        if (task.status != DownloadStatus.DOWNLOADING) {
+            clearLiveProgress(task.id)
+        }
     }
 
     suspend fun createTask(
@@ -66,7 +69,8 @@ class DownloadRepository(
         durationSeconds: Long = 0L,
         formatLabel: String = "Auto",
         audioOnly: Boolean = false,
-        id: String = UUID.randomUUID().toString()
+        id: String = UUID.randomUUID().toString(),
+        presetName: String? = null
     ): DownloadTaskEntity {
         val task = DownloadTaskEntity(
             id = id,
@@ -76,7 +80,8 @@ class DownloadRepository(
             durationSeconds = durationSeconds,
             formatLabel = formatLabel,
             audioOnly = audioOnly,
-            status = DownloadStatus.QUEUED
+            status = DownloadStatus.QUEUED,
+            presetName = presetName
         )
         downloadDao.upsertTask(task)
         return task
@@ -150,20 +155,20 @@ class DownloadRepository(
     }
 
     suspend fun updateStatus(id: String, status: DownloadStatus, errorMessage: String? = null) {
+        val pendingLive = if (status != DownloadStatus.DOWNLOADING) consumeLiveProgress(id) else null
+        val shouldFlush = pendingLive != null &&
+            (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED)
+        downloadDao.flushProgressAndUpdateStatus(
+            id = id,
+            status = status,
+            errorMessage = errorMessage,
+            progress = if (shouldFlush) pendingLive.progress else null,
+            downloadedBytes = if (shouldFlush) pendingLive.downloadedBytes else null,
+            totalBytes = if (shouldFlush) pendingLive.totalBytes else null
+        )
         if (status != DownloadStatus.DOWNLOADING) {
-            val pendingLive = consumeLiveProgress(id)
-            if (pendingLive != null && (status == DownloadStatus.PAUSED || status == DownloadStatus.FAILED)) {
-                downloadDao.updateProgress(
-                    id = id,
-                    progress = pendingLive.progress,
-                    downloadedBytes = pendingLive.downloadedBytes,
-                    totalBytes = pendingLive.totalBytes,
-                    speed = "",
-                    eta = ""
-                )
-            }
+            clearLiveProgress(id)
         }
-        downloadDao.updateStatus(id, status, errorMessage)
     }
 
     /**
@@ -186,46 +191,41 @@ class DownloadRepository(
                 )
             }
         }
-        if (activeTaskIds.isEmpty()) {
-            return downloadDao.reconcileDownloadingTasksToPaused()
+        return if (activeTaskIds.isEmpty()) {
+            downloadDao.reconcileDownloadingTasksToPaused()
+        } else {
+            downloadDao.reconcileDownloadingTasksNotIn(activeTaskIds = activeTaskIds)
         }
-        val stuckTasks = downloadDao.getTasksByStatus(DownloadStatus.DOWNLOADING)
-            .filter { it.id !in activeTaskIds }
-        var recoveredCount = 0
-        for (task in stuckTasks) {
-            recoveredCount += downloadDao.reconcileDownloadingTaskToPaused(task.id)
-        }
-        return recoveredCount
     }
 
     suspend fun reconcileInterruptedDownload(id: String): Int {
         val pending = consumeLiveProgress(id)
-        if (pending != null) {
-            downloadDao.updateProgress(
-                id = id,
-                progress = pending.progress,
-                downloadedBytes = pending.downloadedBytes,
-                totalBytes = pending.totalBytes,
-                speed = "",
-                eta = ""
-            )
-        }
-        return downloadDao.reconcileDownloadingTaskToPaused(id)
+        val recovered = downloadDao.flushProgressAndReconcileToPaused(
+            id = id,
+            progress = pending?.progress,
+            downloadedBytes = pending?.downloadedBytes,
+            totalBytes = pending?.totalBytes
+        )
+        clearLiveProgress(id)
+        return recovered
     }
 
     suspend fun markCompleted(id: String, outputPath: String, totalBytes: Long) {
         clearLiveProgress(id)
         downloadDao.markCompleted(id = id, outputPath = outputPath, totalBytes = totalBytes)
+        clearLiveProgress(id)
     }
 
     suspend fun deleteTask(task: DownloadTaskEntity) {
         clearLiveProgress(task.id)
         downloadDao.deleteTask(task)
+        clearLiveProgress(task.id)
     }
 
     suspend fun deleteTaskById(id: String) {
         clearLiveProgress(id)
         downloadDao.deleteTaskById(id)
+        clearLiveProgress(id)
     }
 
     suspend fun deleteCompletedTasks() {

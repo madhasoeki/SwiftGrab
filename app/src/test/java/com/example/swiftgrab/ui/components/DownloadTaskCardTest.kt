@@ -248,7 +248,7 @@ class DownloadTaskCardTest {
     }
 
     @Test
-    fun `canceled task displays canceled label and retry, error info, and delete actions`() {
+    fun `canceled task without error hides error info and invokes retry`() {
         var retriedTask: DownloadTaskEntity? = null
 
         val task = DownloadTaskEntity(
@@ -265,9 +265,31 @@ class DownloadTaskCardTest {
 
         composeTestRule.onNodeWithText("Dibatalkan").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Coba lagi unduhan").performClick()
-        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Hapus tugas").assertIsDisplayed()
 
         assertEquals(task, retriedTask)
+    }
+
+    @Test
+    fun `canceled task with error message displays error info button`() {
+        var inspectedTask: DownloadTaskEntity? = null
+
+        val task = DownloadTaskEntity(
+            id = "task-canceled-error",
+            url = "https://youtube.com/watch?v=6b",
+            title = "Canceled Clip With Error",
+            status = DownloadStatus.CANCELED,
+            errorMessage = "Dibatalkan oleh sistem"
+        )
+
+        renderCard(
+            task = task,
+            onShowError = { inspectedTask = it }
+        )
+
+        composeTestRule.onNodeWithText("Dibatalkan").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").performClick()
+        assertEquals(task, inspectedTask)
     }
 }

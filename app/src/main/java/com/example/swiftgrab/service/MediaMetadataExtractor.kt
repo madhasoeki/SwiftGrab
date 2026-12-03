@@ -33,6 +33,7 @@ object MediaMetadataExtractor {
         return YoutubeDLRequest(url).apply {
             addOption("--dump-single-json")
             addOption("--no-download")
+            addOption("--no-playlist")
             addOption("--flat-playlist")
             addOption("--no-warnings")
             addOption("--no-update")
@@ -54,8 +55,8 @@ object MediaMetadataExtractor {
             return null
         }
 
-        val request = buildMetadataRequest(url = url, cookiesFile = cookiesFile)
         return withContext(Dispatchers.IO) {
+            val request = buildMetadataRequest(url = url, cookiesFile = cookiesFile)
             val job = currentCoroutineContext()[Job]
             val cancelHandle = job?.invokeOnCompletion(onCancelling = true) { cause ->
                 if (cause != null) {
@@ -63,6 +64,7 @@ object MediaMetadataExtractor {
                 }
             }
             try {
+                currentCoroutineContext().ensureActive()
                 val response = YoutubeDL.getInstance().execute(request, processId, null)
                 currentCoroutineContext().ensureActive()
                 parseJson(response.out)

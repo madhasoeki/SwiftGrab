@@ -27,6 +27,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,9 +102,10 @@ fun SwiftGrabAppIconTile(
 ) {
     val isDarkBackground = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val borderColor = if (isDarkBackground) DarkOutline else Color.Transparent
+    val tileShape = remember(size) { RoundedCornerShape(size * 0.226f) }
 
     Surface(
-        shape = RoundedCornerShape(size * 0.226f),
+        shape = tileShape,
         color = BrandObsidianInk,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier.size(size)
@@ -239,13 +241,13 @@ fun SwiftGrabPresetOptionCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = preset.displayTitle,
+                    text = stringResource(preset.displayTitleRes),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = preset.subtitle,
+                    text = stringResource(preset.subtitleRes),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -50,9 +50,6 @@ internal interface AppUpdateGateway {
     fun enqueueApkDownload(updateInfo: AppUpdateInfo): Result<Long>
     fun observeApkDownload(downloadId: Long, releaseTag: String): Flow<ApkDownloadState>
     fun canInstallPackages(): Boolean
-    fun launchApkInstaller(apkUri: Uri): Boolean
-    fun launchUnknownSourcesSettings(): Boolean
-    fun openReleasePage(url: String)
 }
 
 internal class AndroidDownloadEngineGateway(
@@ -180,17 +177,5 @@ internal class AndroidAppUpdateGateway(
 
     override fun canInstallPackages(): Boolean {
         return AppUpdateManager.canInstallPackages(context)
-    }
-
-    override fun launchApkInstaller(apkUri: Uri): Boolean {
-        return AppUpdateManager.launchApkInstaller(context, apkUri)
-    }
-
-    override fun launchUnknownSourcesSettings(): Boolean {
-        return AppUpdateManager.launchUnknownSourcesSettings(context)
-    }
-
-    override fun openReleasePage(url: String) {
-        AppUpdateManager.openReleasePage(context, url)
     }
 }

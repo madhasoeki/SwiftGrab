@@ -4,13 +4,13 @@ import android.app.Application
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.test.core.app.ApplicationProvider
-import com.example.swiftgrab.data.db.DownloadDao
 import com.example.swiftgrab.data.db.DownloadStatus
 import com.example.swiftgrab.data.db.DownloadTaskEntity
 import com.example.swiftgrab.data.prefs.DownloadPreferences
 import com.example.swiftgrab.data.prefs.DownloadPreset
 import com.example.swiftgrab.data.prefs.SwiftGrabSettings
 import com.example.swiftgrab.data.repository.DownloadRepository
+import com.example.swiftgrab.fakes.FakeDownloadDao
 import com.example.swiftgrab.update.ApkDownloadState
 import com.example.swiftgrab.update.AppUpdateCheckResult
 import com.example.swiftgrab.update.AppUpdateInfo
@@ -66,143 +66,6 @@ class DownloadViewModelTest {
         }
     }
 
-    private class FakeDownloadDao : DownloadDao {
-        private val tasks = MutableStateFlow<Map<String, DownloadTaskEntity>>(emptyMap())
-
-        override fun observeAllTasks(): Flow<List<DownloadTaskEntity>> =
-            tasks.map { map -> map.values.sortedByDescending { it.createdAt } }
-
-        override fun observeTasksByStatuses(statuses: List<DownloadStatus>): Flow<List<DownloadTaskEntity>> =
-            tasks.map { map ->
-                map.values.filter { it.status in statuses }.sortedByDescending { it.createdAt }
-            }
-
-        override fun observeTasksByStatusesAsc(statuses: List<DownloadStatus>): Flow<List<DownloadTaskEntity>> =
-            tasks.map { map ->
-                map.values.filter { it.status in statuses }.sortedBy { it.createdAt }
-            }
-
-        override fun observeTaskById(id: String): Flow<DownloadTaskEntity?> =
-            tasks.map { it[id] }
-
-        override suspend fun getTaskById(id: String): DownloadTaskEntity? = tasks.value[id]
-
-        override suspend fun getTasksByStatus(status: DownloadStatus): List<DownloadTaskEntity> =
-            tasks.value.values.filter { it.status == status }.sortedBy { it.createdAt }
-
-        override suspend fun upsertTask(task: DownloadTaskEntity) {
-            tasks.value = tasks.value + (task.id to task)
-        }
-
-        override suspend fun updateTask(task: DownloadTaskEntity) {
-            tasks.value = tasks.value + (task.id to task)
-        }
-
-        override suspend fun updateProgress(
-            id: String,
-            progress: Float,
-            downloadedBytes: Long,
-            totalBytes: Long,
-            speed: String,
-            eta: String,
-            activeStatus: DownloadStatus,
-            updatedAt: Long
-        ) {
-            val current = tasks.value[id] ?: return
-            if (current.status != activeStatus) return
-            tasks.value = tasks.value + (
-                id to current.copy(
-                    progress = progress,
-                    downloadedBytes = downloadedBytes,
-                    totalBytes = totalBytes,
-                    speed = speed,
-                    eta = eta,
-                    updatedAt = updatedAt
-                )
-            )
-        }
-
-        override suspend fun updateMetadata(
-            id: String,
-            title: String,
-            thumbnailUrl: String?,
-            durationSeconds: Long,
-            formatLabel: String,
-            updatedAt: Long
-        ) {
-            val current = tasks.value[id] ?: return
-            tasks.value = tasks.value + (
-                id to current.copy(
-                    title = title.ifEmpty { current.title },
-                    thumbnailUrl = thumbnailUrl ?: current.thumbnailUrl,
-                    durationSeconds = if (durationSeconds > 0L) durationSeconds else current.durationSeconds,
-                    formatLabel = formatLabel.ifEmpty { current.formatLabel },
-                    updatedAt = updatedAt
-                )
-            )
-        }
-
-        override suspend fun updateStatus(
-            id: String,
-            status: DownloadStatus,
-            errorMessage: String?,
-            updatedAt: Long
-        ) {
-            val current = tasks.value[id] ?: return
-            tasks.value = tasks.value + (
-                id to current.copy(
-                    status = status,
-                    errorMessage = errorMessage,
-                    updatedAt = updatedAt
-                )
-            )
-        }
-
-        override suspend fun reconcileDownloadingTasksToPaused(
-            downloadingStatus: DownloadStatus,
-            pausedStatus: DownloadStatus,
-            updatedAt: Long
-        ): Int = 0
-
-        override suspend fun reconcileDownloadingTaskToPaused(
-            id: String,
-            downloadingStatus: DownloadStatus,
-            pausedStatus: DownloadStatus,
-            updatedAt: Long
-        ): Int = 0
-
-        override suspend fun markCompleted(
-            id: String,
-            outputPath: String,
-            totalBytes: Long,
-            completedStatus: DownloadStatus,
-            updatedAt: Long
-        ) {
-            val current = tasks.value[id] ?: return
-            tasks.value = tasks.value + (
-                id to current.copy(
-                    status = completedStatus,
-                    progress = 100f,
-                    outputPath = outputPath,
-                    totalBytes = if (totalBytes > 0) totalBytes else current.totalBytes,
-                    updatedAt = updatedAt
-                )
-            )
-        }
-
-        override suspend fun deleteTask(task: DownloadTaskEntity) {
-            tasks.value = tasks.value - task.id
-        }
-
-        override suspend fun deleteTaskById(id: String) {
-            tasks.value = tasks.value - id
-        }
-
-        override suspend fun deleteCompletedTasks(completedStatus: DownloadStatus) {
-            tasks.value = tasks.value.filterValues { it.status != completedStatus }
-        }
-    }
-
     private class FakeDownloadPreferences : DownloadPreferences {
         private val _settings = MutableStateFlow(SwiftGrabSettings())
         override val settings: StateFlow<SwiftGrabSettings> = _settings.asStateFlow()
@@ -239,6 +102,16 @@ class DownloadViewModelTest {
         override fun getCustomDownloadPath(): String? = _settings.value.customDownloadPath
 
         override fun getCustomDownloadUri(): String? = _settings.value.customDownloadUri
+
+        override fun setCustomDownloadLocation(path: String?, uri: String?): Boolean {
+            _settings.update {
+                it.copy(
+                    customDownloadPath = path?.takeIf { p -> p.isNotBlank() },
+                    customDownloadUri = uri?.takeIf { u -> u.isNotBlank() }
+                )
+            }
+            return true
+        }
 
         override fun clearCustomDownloadDir(): Boolean {
             if (!clearCustomDirSuccess) return false
@@ -347,9 +220,6 @@ class DownloadViewModelTest {
         val enqueuedUpdates = mutableListOf<AppUpdateInfo>()
         private val downloadFlows = mutableMapOf<Long, MutableSharedFlow<ApkDownloadState>>()
         var canInstallPackagesResult = true
-        val launchedInstallerUris = mutableListOf<Uri>()
-        var unknownSourcesSettingsCalls = 0
-        val openedReleaseUrls = mutableListOf<String>()
 
         fun flowFor(downloadId: Long): MutableSharedFlow<ApkDownloadState> {
             return downloadFlows.getOrPut(downloadId) { MutableSharedFlow(replay = 1) }
@@ -377,20 +247,6 @@ class DownloadViewModelTest {
         }
 
         override fun canInstallPackages(): Boolean = canInstallPackagesResult
-
-        override fun launchApkInstaller(apkUri: Uri): Boolean {
-            launchedInstallerUris += apkUri
-            return true
-        }
-
-        override fun launchUnknownSourcesSettings(): Boolean {
-            unknownSourcesSettingsCalls++
-            return true
-        }
-
-        override fun openReleasePage(url: String) {
-            openedReleaseUrls += url
-        }
     }
 
     private class Fixture(
@@ -723,6 +579,10 @@ class DownloadViewModelTest {
         runTest(mainDispatcherRule.testDispatcher) {
             val fixture = createFixture()
             collectUiState(fixture.viewModel)
+            val uiEvents = mutableListOf<DownloadUiEvent>()
+            val eventJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.viewModel.uiEvents.collect { uiEvents += it }
+            }
             val updateInfo = sampleUpdateInfo(tag = "v0.0.4", version = "0.0.4")
             fixture.updateGateway.enqueueResult = Result.success(777L)
             advanceUntilIdle()
@@ -752,7 +612,7 @@ class DownloadViewModelTest {
             runCurrent()
             val midState = fixture.viewModel.uiState.value.apkDownloadState as ApkDownloadState.Downloading
             assertEquals(0.5f, midState.progress)
-            assertTrue(fixture.updateGateway.launchedInstallerUris.isEmpty())
+            assertTrue(uiEvents.isEmpty())
 
             val apkUri = "content://com.example.swiftgrab.fileprovider/apks/v4.apk".toUri()
             flow.emit(
@@ -766,7 +626,8 @@ class DownloadViewModelTest {
             runCurrent()
 
             assertTrue(fixture.viewModel.uiState.value.apkDownloadState is ApkDownloadState.ReadyToInstall)
-            assertEquals(listOf(apkUri), fixture.updateGateway.launchedInstallerUris)
+            assertEquals(listOf<DownloadUiEvent>(DownloadUiEvent.LaunchApkInstaller(apkUri)), uiEvents)
+            eventJob.cancel()
         }
 
     @Test
@@ -801,38 +662,50 @@ class DownloadViewModelTest {
             )
             fixture.updateGateway.canInstallPackagesResult = false
             collectUiState(fixture.viewModel)
+            val uiEvents = mutableListOf<DownloadUiEvent>()
+            val eventJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.viewModel.uiEvents.collect { uiEvents += it }
+            }
             advanceUntilIdle()
 
             // Permission denied -> opens unknown sources settings
             fixture.viewModel.installDownloadedApk()
             advanceUntilIdle()
-            assertEquals(1, fixture.updateGateway.unknownSourcesSettingsCalls)
-            assertTrue(fixture.updateGateway.launchedInstallerUris.isEmpty())
+            assertEquals(listOf<DownloadUiEvent>(DownloadUiEvent.OpenUnknownSourcesSettings), uiEvents)
 
             // Resuming before permission is granted is a no-op
             fixture.viewModel.recheckInstallPermissionOnResume()
             advanceUntilIdle()
-            assertTrue(fixture.updateGateway.launchedInstallerUris.isEmpty())
+            assertEquals(1, uiEvents.size)
 
             // Grant permission and resume -> promotes to ReadyToInstall and launches installer
             fixture.updateGateway.canInstallPackagesResult = true
             fixture.viewModel.recheckInstallPermissionOnResume()
             advanceUntilIdle()
             assertTrue(fixture.viewModel.uiState.value.apkDownloadState is ApkDownloadState.ReadyToInstall)
-            assertEquals(listOf(apkUri), fixture.updateGateway.launchedInstallerUris)
+            assertEquals(
+                listOf<DownloadUiEvent>(
+                    DownloadUiEvent.OpenUnknownSourcesSettings,
+                    DownloadUiEvent.LaunchApkInstaller(apkUri)
+                ),
+                uiEvents
+            )
 
             // Calling installDownloadedApk again launches installer
             fixture.viewModel.installDownloadedApk()
             advanceUntilIdle()
-            assertEquals(2, fixture.updateGateway.launchedInstallerUris.size)
+            assertEquals(3, uiEvents.size)
+            assertEquals(DownloadUiEvent.LaunchApkInstaller(apkUri), uiEvents.last())
 
             fixture.viewModel.openInstallPermissionSettings()
             fixture.viewModel.openReleaseOnGitHub("https://github.com/madhasoeki/SwiftGrab/releases/tag/v0.0.5")
-            assertEquals(2, fixture.updateGateway.unknownSourcesSettingsCalls)
+            advanceUntilIdle()
+            assertEquals(DownloadUiEvent.OpenUnknownSourcesSettings, uiEvents[3])
             assertEquals(
-                listOf("https://github.com/madhasoeki/SwiftGrab/releases/tag/v0.0.5"),
-                fixture.updateGateway.openedReleaseUrls
+                DownloadUiEvent.OpenReleasePage("https://github.com/madhasoeki/SwiftGrab/releases/tag/v0.0.5"),
+                uiEvents[4]
             )
+            eventJob.cancel()
         }
 
     @Test
@@ -848,6 +721,10 @@ class DownloadViewModelTest {
             )
             fixture.updateGateway.persistedApkState = persisted
             collectUiState(fixture.viewModel)
+            val uiEvents = mutableListOf<DownloadUiEvent>()
+            val eventJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.viewModel.uiEvents.collect { uiEvents += it }
+            }
             advanceUntilIdle()
 
             assertEquals(persisted, fixture.viewModel.uiState.value.apkDownloadState)
@@ -864,7 +741,8 @@ class DownloadViewModelTest {
             runCurrent()
 
             assertTrue(fixture.viewModel.uiState.value.apkDownloadState is ApkDownloadState.ReadyToInstall)
-            assertTrue(fixture.updateGateway.launchedInstallerUris.isEmpty())
+            assertTrue(uiEvents.isEmpty())
+            eventJob.cancel()
         }
 
     @Test
@@ -950,11 +828,12 @@ class DownloadViewModelTest {
             advanceUntilIdle()
 
             assertTrue(fixture.viewModel.uiState.value.isXLoggedIn)
-            assertEquals("2026.03.01", fixture.viewModel.getYtDlpVersion())
 
             fixture.engineGateway.engineReadyFlow.value = true
             advanceUntilIdle()
             assertTrue(fixture.viewModel.uiState.value.isEngineReady)
+            assertEquals("2026.03.01", fixture.viewModel.uiState.value.ytDlpVersion)
+            assertEquals("2026.03.01", fixture.viewModel.getYtDlpVersion())
 
             // yt-dlp update success & concurrent guard
             val updateGate = CompletableDeferred<Unit>()
@@ -1003,5 +882,53 @@ class DownloadViewModelTest {
             fixture.viewModel.refreshXLoginState()
             advanceUntilIdle()
             assertTrue(fixture.viewModel.uiState.value.isXLoggedIn)
+        }
+
+    @Test
+    fun `resumeTask legacy permission guard, TaskCounts, invalid URL rejection, and clipboard tracking`() =
+        runTest(mainDispatcherRule.testDispatcher) {
+            val fixture = createFixture()
+            collectUiState(fixture.viewModel)
+            val uiEvents = mutableListOf<DownloadUiEvent>()
+            val eventJob = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                fixture.viewModel.uiEvents.collect { uiEvents += it }
+            }
+
+            // Invalid URLs rejected before reaching serviceGateway
+            fixture.viewModel.startDownload("file:///etc/passwd", DownloadPreset.BEST_VIDEO)
+            advanceUntilIdle()
+            assertTrue(fixture.serviceGateway.startedCalls.isEmpty())
+
+            // TaskCounts accuracy across statuses
+            fixture.dao.upsertTask(sampleTask("a1", DownloadStatus.DOWNLOADING))
+            fixture.dao.upsertTask(sampleTask("a2", DownloadStatus.PAUSED))
+            fixture.dao.upsertTask(sampleTask("c1", DownloadStatus.COMPLETED))
+            fixture.dao.upsertTask(sampleTask("f1", DownloadStatus.FAILED))
+            advanceUntilIdle()
+            assertEquals(TaskCounts(all = 4, active = 2, completed = 1, failed = 1), fixture.viewModel.uiState.value.taskCounts)
+
+            // resumeTask triggers legacy storage permission event when needed
+            fixture.storageGateway.needsLegacyPermission = true
+            fixture.viewModel.resumeTask("a2")
+            advanceUntilIdle()
+            assertEquals(PendingDownloadRequest.Resume("a2"), fixture.viewModel.pendingLegacyStorageDownload.value)
+            assertEquals(listOf<DownloadUiEvent>(DownloadUiEvent.RequestLegacyStoragePermission), uiEvents)
+            assertTrue(fixture.serviceGateway.resumedIds.isEmpty())
+
+            // After permission granted, executePendingLegacyStorageDownload resumes task
+            fixture.storageGateway.needsLegacyPermission = false
+            fixture.viewModel.executePendingLegacyStorageDownload()
+            advanceUntilIdle()
+            assertEquals(listOf("a2"), fixture.serviceGateway.resumedIds)
+            assertNull(fixture.viewModel.pendingLegacyStorageDownload.value)
+
+            // markClipboardTextHandled prevents duplicate clipboard banner reappearance
+            val copied = "https://youtube.com/watch?v=copied1"
+            fixture.viewModel.markClipboardTextHandled(copied)
+            fixture.viewModel.onClipboardUrlDetected(copied)
+            advanceUntilIdle()
+            assertNull(fixture.viewModel.uiState.value.clipboardSuggestionUrl)
+
+            eventJob.cancel()
         }
 }

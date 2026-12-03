@@ -27,8 +27,11 @@ import com.example.swiftgrab.ui.components.QuickFormatSheet
 import com.example.swiftgrab.ui.theme.SwiftGrabTheme
 import com.example.swiftgrab.util.StorageHelper
 import com.example.swiftgrab.util.UrlValidator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
@@ -41,6 +44,7 @@ import java.util.UUID
 class ShareInterceptActivity : ComponentActivity() {
 
     private var pendingClipboardRead = false
+    private var clipboardFocusTimeoutJob: Job? = null
     private var activeUrl by mutableStateOf<String?>(null)
     private var selectedPreset by mutableStateOf(DownloadPreset.BEST_VIDEO)
     private var metadataState by mutableStateOf<QuickFormatMetadataState>(QuickFormatMetadataState.Loading)
@@ -63,30 +67,35 @@ class ShareInterceptActivity : ComponentActivity() {
             pendingLegacyMetadata = null
 
             if (uri != null && url != null) {
-                val prefs = (application as SwiftGrabApp).userPreferences
-                val display = StorageHelper.saveCustomTreeUri(this, uri, prefs)
-                if (display != null) {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.toast_storage_dir_updated, display),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    dispatchDownloadAndFinish(url, preset, metadata)
-                    return@registerForActivityResult
+                lifecycleScope.launch {
+                    val prefs = (application as SwiftGrabApp).userPreferences
+                    val display = withContext(Dispatchers.IO) {
+                        StorageHelper.saveCustomTreeUri(this@ShareInterceptActivity, uri, prefs)
+                    }
+                    if (display != null) {
+                        Toast.makeText(
+                            this@ShareInterceptActivity,
+                            getString(R.string.toast_storage_dir_updated, display),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        dispatchDownloadAndFinish(url, preset, metadata)
+                    } else {
+                        Toast.makeText(
+                            this@ShareInterceptActivity,
+                            getString(R.string.toast_storage_dir_error),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        finish()
+                    }
                 }
-                Toast.makeText(
-                    this,
-                    getString(R.string.toast_storage_dir_error),
-                    Toast.LENGTH_SHORT
-                ).show()
             } else {
                 Toast.makeText(
                     this,
                     getString(R.string.toast_legacy_storage_denied),
                     Toast.LENGTH_SHORT
                 ).show()
+                finish()
             }
-            finish()
         }
 
     private val legacyStoragePermissionLauncher =
@@ -117,7 +126,67 @@ class ShareInterceptActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        processIntent(intent)
+        if (savedInstanceState != null) {
+            restoreInstanceState(savedInstanceState)
+            val restoredUrl = activeUrl
+            if (restoredUrl != null) {
+                ensureFormatSheetContent()
+                if (metadataState is QuickFormatMetadataState.Loading) {
+                    startPreviewMetadataFetch(restoredUrl)
+                }
+            } else if (pendingLegacyUrl == null && !pendingClipboardRead) {
+                finish()
+            }
+        } else {
+            processIntent(intent)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_ACTIVE_URL, activeUrl)
+        outState.putString(STATE_SELECTED_PRESET, selectedPreset.name)
+        outState.putBoolean(STATE_PENDING_CLIPBOARD, pendingClipboardRead)
+        outState.putString(STATE_PENDING_LEGACY_URL, pendingLegacyUrl)
+        outState.putString(STATE_PENDING_LEGACY_PRESET, pendingLegacyPreset?.name)
+        pendingLegacyMetadata?.let { meta ->
+            outState.putString(STATE_META_TITLE, meta.title)
+            outState.putString(STATE_META_THUMB, meta.thumbnailUrl)
+            outState.putLong(STATE_META_DURATION, meta.durationSeconds)
+        }
+        (metadataState as? QuickFormatMetadataState.Loaded)?.metadata?.let { meta ->
+            outState.putString(STATE_LOADED_META_TITLE, meta.title)
+            outState.putString(STATE_LOADED_META_THUMB, meta.thumbnailUrl)
+            outState.putLong(STATE_LOADED_META_DURATION, meta.durationSeconds)
+            outState.putBoolean(STATE_HAS_LOADED_META, true)
+        } ?: run {
+            outState.putBoolean(STATE_META_UNAVAILABLE, metadataState is QuickFormatMetadataState.Unavailable)
+        }
+    }
+
+    private fun restoreInstanceState(state: Bundle) {
+        activeUrl = state.getString(STATE_ACTIVE_URL)
+        selectedPreset = DownloadPreset.fromName(state.getString(STATE_SELECTED_PRESET))
+        pendingClipboardRead = state.getBoolean(STATE_PENDING_CLIPBOARD, false)
+        pendingLegacyUrl = state.getString(STATE_PENDING_LEGACY_URL)
+        pendingLegacyPreset = state.getString(STATE_PENDING_LEGACY_PRESET)?.let { DownloadPreset.fromName(it) }
+        val legacyTitle = state.getString(STATE_META_TITLE)
+        val legacyThumb = state.getString(STATE_META_THUMB)
+        val legacyDuration = state.getLong(STATE_META_DURATION, 0L)
+        if (legacyTitle != null || legacyThumb != null || legacyDuration > 0L) {
+            pendingLegacyMetadata = MediaMetadata(legacyTitle, legacyThumb, legacyDuration)
+        }
+        metadataState = when {
+            state.getBoolean(STATE_HAS_LOADED_META, false) -> QuickFormatMetadataState.Loaded(
+                MediaMetadata(
+                    title = state.getString(STATE_LOADED_META_TITLE),
+                    thumbnailUrl = state.getString(STATE_LOADED_META_THUMB),
+                    durationSeconds = state.getLong(STATE_LOADED_META_DURATION, 0L)
+                )
+            )
+            state.getBoolean(STATE_META_UNAVAILABLE, false) -> QuickFormatMetadataState.Unavailable
+            else -> QuickFormatMetadataState.Loading
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -130,7 +199,19 @@ class ShareInterceptActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && pendingClipboardRead) {
             pendingClipboardRead = false
+            clipboardFocusTimeoutJob?.cancel()
+            clipboardFocusTimeoutJob = null
             readClipboardAndDispatch()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (pendingClipboardRead && !isChangingConfigurations) {
+            pendingClipboardRead = false
+            clipboardFocusTimeoutJob?.cancel()
+            clipboardFocusTimeoutJob = null
+            finish()
         }
     }
 
@@ -168,6 +249,15 @@ class ShareInterceptActivity : ComponentActivity() {
                     readClipboardAndDispatch()
                 } else {
                     pendingClipboardRead = true
+                    clipboardFocusTimeoutJob?.cancel()
+                    clipboardFocusTimeoutJob = lifecycleScope.launch {
+                        delay(CLIPBOARD_FOCUS_TIMEOUT_MS)
+                        if (pendingClipboardRead && !isFinishing) {
+                            Log.w(TAG, "Timed out waiting for window focus to read clipboard")
+                            pendingClipboardRead = false
+                            finish()
+                        }
+                    }
                 }
             }
             else -> {
@@ -178,10 +268,15 @@ class ShareInterceptActivity : ComponentActivity() {
 
     private fun readClipboardAndDispatch() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clipData = clipboard?.primaryClip
-        val clipText = if (clipData != null && clipData.itemCount > 0) {
-            clipData.getItemAt(0)?.coerceToText(this)?.toString()
-        } else {
+        val clipText = try {
+            val clipData = clipboard?.primaryClip
+            if (clipData != null && clipData.itemCount > 0) {
+                clipData.getItemAt(0)?.coerceToText(this)?.toString()
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to read clipboard in ShareInterceptActivity", e)
             null
         }
 
@@ -217,29 +312,31 @@ class ShareInterceptActivity : ComponentActivity() {
         activeUrl = url
         selectedPreset = defaultPreset
         startPreviewMetadataFetch(url)
+        ensureFormatSheetContent()
+    }
 
-        if (!contentInitialized) {
-            contentInitialized = true
-            setContent {
-                SwiftGrabTheme {
-                    val currentUrl = activeUrl
-                    if (currentUrl != null) {
-                        QuickFormatSheet(
-                            url = currentUrl,
-                            selectedPreset = selectedPreset,
-                            metadataState = metadataState,
-                            onSelectPreset = { selectedPreset = it },
-                            onStartDownload = {
-                                val resolvedMetadata = (metadataState as? QuickFormatMetadataState.Loaded)?.metadata
-                                cancelPreviewMetadataFetch()
-                                startDownloadAndFinish(currentUrl, selectedPreset, resolvedMetadata)
-                            },
-                            onDismiss = {
-                                cancelPreviewMetadataFetch()
-                                finish()
-                            }
-                        )
-                    }
+    private fun ensureFormatSheetContent() {
+        if (contentInitialized) return
+        contentInitialized = true
+        setContent {
+            SwiftGrabTheme {
+                val currentUrl = activeUrl
+                if (currentUrl != null) {
+                    QuickFormatSheet(
+                        url = currentUrl,
+                        selectedPreset = selectedPreset,
+                        metadataState = metadataState,
+                        onSelectPreset = { selectedPreset = it },
+                        onStartDownload = {
+                            val resolvedMetadata = (metadataState as? QuickFormatMetadataState.Loaded)?.metadata
+                            cancelPreviewMetadataFetch()
+                            startDownloadAndFinish(currentUrl, selectedPreset, resolvedMetadata)
+                        },
+                        onDismiss = {
+                            cancelPreviewMetadataFetch()
+                            finish()
+                        }
+                    )
                 }
             }
         }
@@ -253,10 +350,12 @@ class ShareInterceptActivity : ComponentActivity() {
 
         metadataJob = lifecycleScope.launch {
             val app = application as SwiftGrabApp
-            val cookiesFile = if (CookieStorageManager.isXDomain(url)) {
-                CookieStorageManager.getXCookiesFile(this@ShareInterceptActivity)
-            } else {
-                null
+            val cookiesFile = withContext(Dispatchers.IO) {
+                if (CookieStorageManager.isXDomain(url)) {
+                    CookieStorageManager.getXCookiesFile(this@ShareInterceptActivity)
+                } else {
+                    null
+                }
             }
             val result = withTimeoutOrNull(PREVIEW_METADATA_TIMEOUT_MS) {
                 MediaMetadataExtractor.fetch(
@@ -290,6 +389,7 @@ class ShareInterceptActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        clipboardFocusTimeoutJob?.cancel()
         cancelPreviewMetadataFetch()
         super.onDestroy()
     }
@@ -336,8 +436,23 @@ class ShareInterceptActivity : ComponentActivity() {
     companion object {
         private const val TAG = "ShareInterceptActivity"
         private const val PREVIEW_METADATA_TIMEOUT_MS = 12_000L
+        private const val CLIPBOARD_FOCUS_TIMEOUT_MS = 2_000L
         const val ACTION_CLIPBOARD_DOWNLOAD = "com.example.swiftgrab.action.CLIPBOARD_DOWNLOAD"
         const val EXTRA_FORCE_FORMAT_SHEET = "extra_force_format_sheet"
         const val EXTRA_INTERNAL_TOKEN = "extra_internal_token"
+
+        private const val STATE_ACTIVE_URL = "state_active_url"
+        private const val STATE_SELECTED_PRESET = "state_selected_preset"
+        private const val STATE_PENDING_CLIPBOARD = "state_pending_clipboard"
+        private const val STATE_PENDING_LEGACY_URL = "state_pending_legacy_url"
+        private const val STATE_PENDING_LEGACY_PRESET = "state_pending_legacy_preset"
+        private const val STATE_META_TITLE = "state_meta_title"
+        private const val STATE_META_THUMB = "state_meta_thumb"
+        private const val STATE_META_DURATION = "state_meta_duration"
+        private const val STATE_HAS_LOADED_META = "state_has_loaded_meta"
+        private const val STATE_LOADED_META_TITLE = "state_loaded_meta_title"
+        private const val STATE_LOADED_META_THUMB = "state_loaded_meta_thumb"
+        private const val STATE_LOADED_META_DURATION = "state_loaded_meta_duration"
+        private const val STATE_META_UNAVAILABLE = "state_meta_unavailable"
     }
 }

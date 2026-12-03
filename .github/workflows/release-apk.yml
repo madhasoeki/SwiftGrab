@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release Tag (e.g. v0.0.1). Leave blank to use versionName from build.gradle.kts'
+        description: 'Release Tag (e.g. v0.0.7). Leave blank to use versionName from app/build.gradle.kts'
         required: false
         default: ''
 
@@ -22,6 +22,7 @@ jobs:
   release:
     name: Build & Publish Release
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
@@ -41,7 +42,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Determine Version Tag
+      - name: Determine & Validate Version Tag
         id: vars
         env:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
@@ -51,47 +52,71 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
-            TAG="v${VERSION_NAME:-0.0.1}"
+            VERSION_NAME=$(grep -m1 'releaseVersionNameProp' app/build.gradle.kts | sed -E 's/.*orElse\("([^"]+)"\).*/\1/')
+            if [ -z "$VERSION_NAME" ]; then
+              VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+            fi
+            TAG="v${VERSION_NAME}"
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG}"
 
-      - name: Decode Keystore (if configured)
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Invalid release tag format: '$TAG'. Expected vX.Y.Z (e.g. v0.0.7)."
+            exit 1
+          fi
+
+          VERSION_CLEAN="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION_CLEAN}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} (versionName=${VERSION_CLEAN})"
+
+      - name: Verify Signing Configuration & Decode Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Decoding release keystore from KEYSTORE_BASE64..."
-            if echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "${{ runner.temp }}/release.jks" 2>/dev/null && [ -s "${{ runner.temp }}/release.jks" ]; then
-              echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
-              echo "Keystore successfully decoded to ${{ runner.temp }}/release.jks"
-            else
-              rm -f "${{ runner.temp }}/release.jks"
-              echo "Decoded keystore is invalid or empty. Proceeding with fallback debug signing."
-            fi
-          else
-            echo "KEYSTORE_BASE64 secret is not configured or empty. Proceeding with fallback debug signing."
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required."
+            exit 1
           fi
 
-      - name: Build Release APK
+          if ! echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "${{ runner.temp }}/release.jks" 2>/dev/null || [ ! -s "${{ runner.temp }}/release.jks" ]; then
+            rm -f "${{ runner.temp }}/release.jks"
+            echo "::error::Decoded KEYSTORE_BASE64 is invalid or empty."
+            exit 1
+          fi
+
+          echo "KEYSTORE_PATH=${{ runner.temp }}/release.jks" >> "$GITHUB_ENV"
+          echo "Keystore decoded cleanly to ${{ runner.temp }}/release.jks"
+
+      - name: Run Unit Tests & Lint Verification
+        run: ./gradlew testDebugUnitTest lintDebug --no-daemon
+
+      - name: Build Signed Release APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon
+        run: ./gradlew assembleRelease -PreleaseVersionName="${{ steps.vars.outputs.version }}" --no-daemon
 
       - name: Prepare Release Assets
         id: prepare
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           TAG="${{ steps.vars.outputs.tag }}"
           mkdir -p release-assets
 
-          # Copy per-architecture split APKs and universal APK
-          for apk in app/build/outputs/apk/release/*.apk; do
-            [ -e "$apk" ] || continue
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::error::No release APKs found in app/build/outputs/apk/release/"
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
             filename=$(basename "$apk")
-            if [ "$filename" = "app-release.apk" ]; then
+            if [ "$filename" = "app-universal-release.apk" ] || [ "$filename" = "app-release.apk" ]; then
               cp "$apk" "release-assets/SwiftGrab-${TAG}.apk"
             else
               abi=$(echo "$filename" | sed -E 's/app-(.*)-release\.apk/\1/')
@@ -100,12 +125,15 @@ jobs:
           done
 
           ls -lh release-assets/
+          out_apks=(release-assets/*.apk)
+          if [ ${#out_apks[@]} -eq 0 ]; then
+            echo "::error::No staged APKs found in release-assets/"
+            exit 1
+          fi
 
-          # Generate SHA256 checksums
           cd release-assets
           sha256sum *.apk > checksums.txt
           cat checksums.txt
-          cd ..
 
       - name: Extract Release Notes from CHANGELOG.md
         id: notes

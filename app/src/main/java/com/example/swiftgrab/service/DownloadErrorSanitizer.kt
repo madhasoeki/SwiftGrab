@@ -1,0 +1,31 @@
+package com.example.swiftgrab.service
+
+/**
+ * Menyarikan pesan kesalahan dari yt-dlp/proses native agar ringkas dan ramah dibaca pengguna.
+ */
+internal object DownloadErrorSanitizer {
+    private const val MAX_ERROR_MESSAGE_LENGTH = 240
+    private val ERROR_PREFIX_REGEX = Regex("""^(?:ERROR:\s*)+""", RegexOption.IGNORE_CASE)
+
+    fun sanitize(t: Throwable): String {
+        val raw = t.message?.trim().orEmpty()
+        if (raw.isEmpty()) return t.javaClass.simpleName.ifBlank { "Download failed" }
+
+        val lines = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("[debug]", ignoreCase = true) }
+            .toList()
+
+        val errorLine = lines.lastOrNull { it.contains("ERROR:", ignoreCase = true) }
+            ?: lines.lastOrNull()
+            ?: raw
+
+        val cleaned = errorLine.replace(ERROR_PREFIX_REGEX, "").trim()
+        val candidate = cleaned.ifBlank { raw }
+        return if (candidate.length > MAX_ERROR_MESSAGE_LENGTH) {
+            candidate.take(MAX_ERROR_MESSAGE_LENGTH - 1).trimEnd() + "…"
+        } else {
+            candidate
+        }
+    }
+}

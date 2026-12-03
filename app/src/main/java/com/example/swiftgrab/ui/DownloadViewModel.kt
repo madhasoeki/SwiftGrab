@@ -2,8 +2,10 @@ package com.example.swiftgrab.ui
 
 import android.app.Application
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.swiftgrab.R
 import com.example.swiftgrab.SwiftGrabApp
 import com.example.swiftgrab.data.db.DownloadStatus
 import com.example.swiftgrab.data.db.DownloadTaskEntity
@@ -19,25 +21,40 @@ import com.example.swiftgrab.util.UrlValidator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-enum class TaskFilter(val title: String) {
-    ALL("Semua"),
-    ACTIVE("Aktif"),
-    COMPLETED("Selesai"),
-    FAILED("Gagal")
+enum class TaskFilter(
+    val title: String,
+    @param:StringRes val titleRes: Int
+) {
+    ALL("Semua", R.string.filter_all),
+    ACTIVE("Aktif", R.string.filter_active),
+    COMPLETED("Selesai", R.string.filter_completed),
+    FAILED("Gagal", R.string.filter_failed)
 }
+
+data class TaskCounts(
+    val all: Int = 0,
+    val active: Int = 0,
+    val completed: Int = 0,
+    val failed: Int = 0
+)
 
 sealed interface PendingDownloadRequest {
     data class Single(val url: String, val preset: DownloadPreset) : PendingDownloadRequest
     data class Batch(val urls: List<String>, val preset: DownloadPreset) : PendingDownloadRequest
     data class Retry(val task: DownloadTaskEntity) : PendingDownloadRequest
+    data class Resume(val taskId: String) : PendingDownloadRequest
 }
 
 sealed interface YtDlpUpdateState {
@@ -55,12 +72,21 @@ sealed interface AppUpdateState {
     data class Error(val message: String) : AppUpdateState
 }
 
+sealed interface DownloadUiEvent {
+    data class LaunchApkInstaller(val apkUri: Uri) : DownloadUiEvent
+    data object OpenUnknownSourcesSettings : DownloadUiEvent
+    data class OpenReleasePage(val url: String) : DownloadUiEvent
+    data object RequestLegacyStoragePermission : DownloadUiEvent
+}
+
 data class DownloadUiState(
     val tasks: List<DownloadTaskEntity> = emptyList(),
     val filteredTasks: List<DownloadTaskEntity> = emptyList(),
+    val taskCounts: TaskCounts = TaskCounts(),
     val activeFilter: TaskFilter = TaskFilter.ALL,
     val clipboardSuggestionUrl: String? = null,
     val isEngineReady: Boolean = false,
+    val ytDlpVersion: String = "Siap",
     val ytdlUpdateStatus: YtDlpUpdateState = YtDlpUpdateState.Idle,
     val settings: SwiftGrabSettings = SwiftGrabSettings(),
     val isXLoggedIn: Boolean = false,
@@ -103,13 +129,17 @@ class DownloadViewModel internal constructor(
 
     private val _activeFilter = MutableStateFlow(TaskFilter.ALL)
     private val _clipboardSuggestionUrl = MutableStateFlow<String?>(null)
+    private val _ytDlpVersion = MutableStateFlow("Siap")
     private val _ytdlUpdateStatus = MutableStateFlow<YtDlpUpdateState>(YtDlpUpdateState.Idle)
-    private val _isXLoggedIn = MutableStateFlow(cookieGateway.hasValidXCookies())
+    private val _isXLoggedIn = MutableStateFlow(false)
     private val _appUpdateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     private val _apkDownloadState = MutableStateFlow<ApkDownloadState>(ApkDownloadState.Idle)
     private val _isUpdateDialogVisible = MutableStateFlow(false)
     private val _pendingLegacyStorageDownload = MutableStateFlow<PendingDownloadRequest?>(null)
     val pendingLegacyStorageDownload: StateFlow<PendingDownloadRequest?> = _pendingLegacyStorageDownload.asStateFlow()
+
+    private val _uiEvents = Channel<DownloadUiEvent>(Channel.BUFFERED)
+    val uiEvents: Flow<DownloadUiEvent> = _uiEvents.receiveAsFlow()
 
     val liveProgress: StateFlow<Map<String, LiveProgress>> = repository.liveProgress
 
@@ -118,31 +148,96 @@ class DownloadViewModel internal constructor(
     private var activeApkDownloadId: Long? = null
 
     init {
-        restorePersistedApkDownload()
+        loadInitialState()
     }
+
+    private fun loadInitialState() {
+        refreshXLoginState()
+        restorePersistedApkDownload()
+        viewModelScope.launch {
+            engineGateway.isEngineReady.collect { ready ->
+                if (ready) {
+                    _ytDlpVersion.value = withContext(ioDispatcher) {
+                        engineGateway.getYtDlpVersion()
+                    }
+                }
+            }
+        }
+    }
+
+    private data class FilteredTasksSnapshot(
+        val tasks: List<DownloadTaskEntity>,
+        val filtered: List<DownloadTaskEntity>,
+        val counts: TaskCounts,
+        val filter: TaskFilter
+    )
 
     private val tasksAndFilter = combine(repository.allTasks, _activeFilter) { tasks, filter ->
-        val filtered = when (filter) {
-            TaskFilter.ALL -> tasks
-            TaskFilter.ACTIVE -> tasks.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.QUEUED }
-            TaskFilter.COMPLETED -> tasks.filter { it.status == DownloadStatus.COMPLETED }
-            TaskFilter.FAILED -> tasks.filter { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELED }
+        var active = 0
+        var completed = 0
+        var failed = 0
+        val filtered = ArrayList<DownloadTaskEntity>(tasks.size)
+
+        for (task in tasks) {
+            when (task.status) {
+                DownloadStatus.DOWNLOADING,
+                DownloadStatus.PAUSED,
+                DownloadStatus.QUEUED -> {
+                    active++
+                    if (filter == TaskFilter.ALL || filter == TaskFilter.ACTIVE) {
+                        filtered.add(task)
+                    }
+                }
+                DownloadStatus.COMPLETED -> {
+                    completed++
+                    if (filter == TaskFilter.ALL || filter == TaskFilter.COMPLETED) {
+                        filtered.add(task)
+                    }
+                }
+                DownloadStatus.FAILED,
+                DownloadStatus.CANCELED -> {
+                    failed++
+                    if (filter == TaskFilter.ALL || filter == TaskFilter.FAILED) {
+                        filtered.add(task)
+                    }
+                }
+            }
         }
-        Pair(tasks, Pair(filter, filtered))
+
+        FilteredTasksSnapshot(
+            tasks = tasks,
+            filtered = filtered,
+            counts = TaskCounts(
+                all = tasks.size,
+                active = active,
+                completed = completed,
+                failed = failed
+            ),
+            filter = filter
+        )
     }
 
-    private val stateGroup1 = combine(tasksAndFilter, _clipboardSuggestionUrl) { (tasks, filterAndFiltered), clipboardUrl ->
-        Triple(tasks, filterAndFiltered, clipboardUrl)
+    private val stateGroup1 = combine(tasksAndFilter, _clipboardSuggestionUrl) { snapshot, clipboardUrl ->
+        Pair(snapshot, clipboardUrl)
     }
 
     private val stateGroup2 = combine(
         engineGateway.isEngineReady,
+        _ytDlpVersion,
         _ytdlUpdateStatus,
         preferences.settings,
         _isXLoggedIn
-    ) { isReady, updateStatus, settings, isXLoggedIn ->
-        Pair(isReady, Triple(updateStatus, settings, isXLoggedIn))
+    ) { isReady, version, updateStatus, settings, isXLoggedIn ->
+        EngineAndSettingsSnapshot(isReady, version, updateStatus, settings, isXLoggedIn)
     }
+
+    private data class EngineAndSettingsSnapshot(
+        val isReady: Boolean,
+        val ytDlpVersion: String,
+        val updateStatus: YtDlpUpdateState,
+        val settings: SwiftGrabSettings,
+        val isXLoggedIn: Boolean
+    )
 
     private val stateGroup3 = combine(
         _appUpdateState,
@@ -153,21 +248,20 @@ class DownloadViewModel internal constructor(
     }
 
     val uiState: StateFlow<DownloadUiState> = combine(stateGroup1, stateGroup2, stateGroup3) { g1, g2, g3 ->
-        val (tasks, filterAndFiltered, clipboardUrl) = g1
-        val (filter, filtered) = filterAndFiltered
-        val (isReady, updateSettingsX) = g2
-        val (updateStatus, settings, isXLoggedIn) = updateSettingsX
+        val (tasksSnapshot, clipboardUrl) = g1
         val (appUpdateState, apkDownloadState, isUpdateDialogVisible) = g3
 
         DownloadUiState(
-            tasks = tasks,
-            filteredTasks = filtered,
-            activeFilter = filter,
+            tasks = tasksSnapshot.tasks,
+            filteredTasks = tasksSnapshot.filtered,
+            taskCounts = tasksSnapshot.counts,
+            activeFilter = tasksSnapshot.filter,
             clipboardSuggestionUrl = clipboardUrl,
-            isEngineReady = isReady,
-            ytdlUpdateStatus = updateStatus,
-            settings = settings,
-            isXLoggedIn = isXLoggedIn,
+            isEngineReady = g2.isReady,
+            ytDlpVersion = g2.ytDlpVersion,
+            ytdlUpdateStatus = g2.updateStatus,
+            settings = g2.settings,
+            isXLoggedIn = g2.isXLoggedIn,
             appUpdateState = appUpdateState,
             apkDownloadState = apkDownloadState,
             isUpdateDialogVisible = isUpdateDialogVisible
@@ -183,14 +277,27 @@ class DownloadViewModel internal constructor(
     }
 
     fun onClipboardUrlDetected(url: String) {
+        val safeUrl = UrlValidator.extractUrl(url) ?: return
         val lastUrl = preferences.getLastHandledClipboardUrl()
-        if (url != lastUrl) {
+        if (safeUrl != lastUrl) {
             if (preferences.isAutoStartClipboard()) {
-                preferences.setLastHandledClipboardUrl(url)
-                startDownload(url, preferences.getDefaultPreset())
+                preferences.setLastHandledClipboardUrl(safeUrl)
+                startDownload(safeUrl, preferences.getDefaultPreset())
             } else {
-                _clipboardSuggestionUrl.value = url
+                _clipboardSuggestionUrl.value = safeUrl
             }
+        }
+    }
+
+    /**
+     * Mencatat URL yang terkandung dalam teks yang baru disalin pengguna di dalam aplikasi
+     * (mis. log kesalahan) agar fokus ulang tidak memicu banner atau auto-download clipboard.
+     */
+    fun markClipboardTextHandled(copiedText: String?) {
+        val extracted = UrlValidator.extractUrl(copiedText) ?: return
+        preferences.setLastHandledClipboardUrl(extracted)
+        if (_clipboardSuggestionUrl.value == extracted) {
+            _clipboardSuggestionUrl.value = null
         }
     }
 
@@ -203,14 +310,16 @@ class DownloadViewModel internal constructor(
     }
 
     fun startDownload(url: String, preset: DownloadPreset) {
+        val safeUrl = UrlValidator.extractUrl(url) ?: return
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
-            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Single(url, preset)
+            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Single(safeUrl, preset)
+            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
             return
         }
-        preferences.setLastHandledClipboardUrl(url)
+        preferences.setLastHandledClipboardUrl(safeUrl)
         _clipboardSuggestionUrl.value = null
         taskDispatcher.startDownload(
-            url = url,
+            url = safeUrl,
             preset = preset
         )
     }
@@ -221,6 +330,7 @@ class DownloadViewModel internal constructor(
 
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
             _pendingLegacyStorageDownload.value = PendingDownloadRequest.Batch(validUrls, preset)
+            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
             return
         }
         val currentBannerUrl = _clipboardSuggestionUrl.value
@@ -238,6 +348,11 @@ class DownloadViewModel internal constructor(
     }
 
     fun resumeTask(taskId: String) {
+        if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
+            _pendingLegacyStorageDownload.value = PendingDownloadRequest.Resume(taskId)
+            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
+            return
+        }
         taskDispatcher.resume(taskId)
     }
 
@@ -255,9 +370,10 @@ class DownloadViewModel internal constructor(
     fun retryTask(task: DownloadTaskEntity) {
         if (storageGateway.needsLegacyWritePermission(preferences.getCustomDownloadUri())) {
             _pendingLegacyStorageDownload.value = PendingDownloadRequest.Retry(task)
+            _uiEvents.trySend(DownloadUiEvent.RequestLegacyStoragePermission)
             return
         }
-        val preset = DownloadPreset.fromTask(task.formatLabel, task.audioOnly)
+        val preset = DownloadPreset.fromTask(task.formatLabel, task.audioOnly, task.presetName)
         taskDispatcher.startDownload(
             url = task.url,
             preset = preset,
@@ -275,6 +391,7 @@ class DownloadViewModel internal constructor(
             is PendingDownloadRequest.Single -> startDownload(pending.url, pending.preset)
             is PendingDownloadRequest.Batch -> startBatchDownloads(pending.urls, pending.preset)
             is PendingDownloadRequest.Retry -> retryTask(pending.task)
+            is PendingDownloadRequest.Resume -> resumeTask(pending.taskId)
         }
     }
 
@@ -283,17 +400,15 @@ class DownloadViewModel internal constructor(
     }
 
     fun clearCompletedTasks() {
-        viewModelScope.launch {
+        viewModelScope.launch(ioDispatcher) {
             repository.deleteCompletedTasks()
         }
     }
 
     /**
-     * Mengembalikan versi biner yt-dlp yang terpasang, atau fallback aman jika mesin belum siap.
+     * Mengembalikan versi biner yt-dlp yang terakhir diketahui tanpa melakukan I/O di main thread.
      */
-    fun getYtDlpVersion(): String {
-        return engineGateway.getYtDlpVersion()
-    }
+    fun getYtDlpVersion(): String = _ytDlpVersion.value
 
     fun setInstantShareMode(enabled: Boolean) {
         preferences.setInstantShareMode(enabled)
@@ -308,19 +423,17 @@ class DownloadViewModel internal constructor(
     }
 
     /**
-     * Mengatur folder unduhan kustom dari URI Storage Access Framework yang dipilih pengguna.
-     * Mengembalikan path fisik atau label tampilan folder jika izin berhasil dipertahankan dan disimpan.
+     * Mengatur folder unduhan kustom dari URI Storage Access Framework yang dipilih pengguna di [ioDispatcher].
      */
-    fun setStorageDirFromUri(uri: Uri): String? {
-        return storageGateway.saveCustomTreeUri(uri)
+    suspend fun setStorageDirFromUri(uri: Uri): String? = withContext(ioDispatcher) {
+        storageGateway.saveCustomTreeUri(uri)
     }
 
     /**
-     * Mengembalikan folder penyimpanan unduhan ke folder publik default.
-     * Mengembalikan `true` jika preferensi berhasil dihapus.
+     * Mengembalikan folder penyimpanan unduhan ke folder publik default di [ioDispatcher].
      */
-    fun resetStorageDir(): Boolean {
-        return preferences.clearCustomDownloadDir()
+    suspend fun resetStorageDir(): Boolean = withContext(ioDispatcher) {
+        preferences.clearCustomDownloadDir()
     }
 
     /**
@@ -330,9 +443,13 @@ class DownloadViewModel internal constructor(
         if (_ytdlUpdateStatus.value is YtDlpUpdateState.Updating) return
         _ytdlUpdateStatus.value = YtDlpUpdateState.Updating
 
-        viewModelScope.launch(ioDispatcher) {
-            engineGateway.updateYtDlp()
+        viewModelScope.launch {
+            val result = withContext(ioDispatcher) {
+                engineGateway.updateYtDlp()
+            }
+            result
                 .onSuccess { currentVersion ->
+                    _ytDlpVersion.value = currentVersion
                     _ytdlUpdateStatus.value = YtDlpUpdateState.Success(currentVersion)
                 }
                 .onFailure { throwable ->
@@ -366,7 +483,9 @@ class DownloadViewModel internal constructor(
                     if (currentApkState !is ApkDownloadState.Idle && !currentApkState.matchesRelease(result.info)) {
                         if (currentApkState !is ApkDownloadState.Downloading) {
                             _apkDownloadState.value = ApkDownloadState.Idle
-                            preferences.clearActiveApkDownload()
+                            withContext(ioDispatcher) {
+                                preferences.clearActiveApkDownload()
+                            }
                         }
                     }
                     _appUpdateState.value = AppUpdateState.UpdateAvailable(result.info)
@@ -411,12 +530,14 @@ class DownloadViewModel internal constructor(
 
     /**
      * Memulihkan pengamatan atau status APK siap-pasang dari [android.app.DownloadManager]
-     * berdasarkan ID unduhan yang tersimpan sebelum proses aplikasi dihentikan sistem.
+     * secara aman di main thread setelah bacaan IO selesai agar state job tetap tersinkron.
      */
     private fun restorePersistedApkDownload() {
-        viewModelScope.launch(ioDispatcher) {
-            val restored = updateGateway.restorePersistedApkDownloadState()
-                ?: return@launch
+        viewModelScope.launch {
+            val restored = withContext(ioDispatcher) {
+                updateGateway.restorePersistedApkDownloadState()
+            } ?: return@launch
+            if (activeApkDownloadId != null) return@launch
             when (restored) {
                 is ApkDownloadState.Downloading -> {
                     activeApkDownloadId = restored.downloadId
@@ -437,8 +558,8 @@ class DownloadViewModel internal constructor(
     }
 
     /**
-     * Memulai unduhan APK pembaruan via [android.app.DownloadManager] dan meluncurkan
-     * pemasang sistem segera setelah selesai apabila izin pemasangan paket tersedia.
+     * Memulai unduhan APK pembaruan via [android.app.DownloadManager] di [ioDispatcher]
+     * dan mengirim event UI pemasangan segera setelah selesai apabila izin tersedia.
      */
     fun startAppUpdateDownload(updateInfo: AppUpdateInfo) {
         val currentState = _apkDownloadState.value
@@ -447,7 +568,6 @@ class DownloadViewModel internal constructor(
         }
 
         val releaseTag = updateInfo.tagName
-        // Tandai status Downloading secara sinkron sebelum enqueue agar tap ganda tidak memicu duplikat
         _apkDownloadState.value = ApkDownloadState.Downloading(
             downloadId = -1L,
             releaseTag = releaseTag,
@@ -456,23 +576,27 @@ class DownloadViewModel internal constructor(
             totalBytes = updateInfo.apkSizeBytes
         )
 
-        val enqueueResult = updateGateway.enqueueApkDownload(updateInfo)
-        enqueueResult.onFailure { error ->
-            activeApkDownloadId = null
-            _apkDownloadState.value = ApkDownloadState.Failed(
-                releaseTag = releaseTag,
-                message = error.message ?: "Gagal memulai pengunduhan APK."
-            )
-            return
-        }
+        viewModelScope.launch {
+            val enqueueResult = withContext(ioDispatcher) {
+                updateGateway.enqueueApkDownload(updateInfo)
+            }
+            enqueueResult.onFailure { error ->
+                activeApkDownloadId = null
+                _apkDownloadState.value = ApkDownloadState.Failed(
+                    releaseTag = releaseTag,
+                    message = error.message ?: "Gagal memulai pengunduhan APK."
+                )
+                return@launch
+            }
 
-        val downloadId = enqueueResult.getOrNull() ?: return
-        activeApkDownloadId = downloadId
-        observeApkDownloadById(
-            downloadId = downloadId,
-            releaseTag = releaseTag,
-            autoLaunchInstaller = true
-        )
+            val downloadId = enqueueResult.getOrNull() ?: return@launch
+            activeApkDownloadId = downloadId
+            observeApkDownloadById(
+                downloadId = downloadId,
+                releaseTag = releaseTag,
+                autoLaunchInstaller = true
+            )
+        }
     }
 
     private fun observeApkDownloadById(
@@ -486,7 +610,7 @@ class DownloadViewModel internal constructor(
                 if (activeApkDownloadId != downloadId) return@collect
                 _apkDownloadState.value = state
                 if (autoLaunchInstaller && state is ApkDownloadState.ReadyToInstall) {
-                    updateGateway.launchApkInstaller(state.apkUri)
+                    _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
                 }
             }
         }
@@ -501,7 +625,7 @@ class DownloadViewModel internal constructor(
         when (val state = _apkDownloadState.value) {
             is ApkDownloadState.ReadyToInstall -> {
                 if (availableInfo != null && !state.matchesRelease(availableInfo)) return
-                updateGateway.launchApkInstaller(state.apkUri)
+                _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
             }
             is ApkDownloadState.PermissionRequired -> {
                 if (availableInfo != null && !state.matchesRelease(availableInfo)) return
@@ -512,9 +636,9 @@ class DownloadViewModel internal constructor(
                         apkUri = state.apkUri,
                         localFilePath = state.localFilePath
                     )
-                    updateGateway.launchApkInstaller(state.apkUri)
+                    _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
                 } else {
-                    updateGateway.launchUnknownSourcesSettings()
+                    _uiEvents.trySend(DownloadUiEvent.OpenUnknownSourcesSettings)
                 }
             }
             else -> Unit
@@ -522,11 +646,11 @@ class DownloadViewModel internal constructor(
     }
 
     fun openInstallPermissionSettings() {
-        updateGateway.launchUnknownSourcesSettings()
+        _uiEvents.trySend(DownloadUiEvent.OpenUnknownSourcesSettings)
     }
 
     fun openReleaseOnGitHub(url: String) {
-        updateGateway.openReleasePage(url)
+        _uiEvents.trySend(DownloadUiEvent.OpenReleasePage(url))
     }
 
     /**
@@ -545,16 +669,24 @@ class DownloadViewModel internal constructor(
                 apkUri = state.apkUri,
                 localFilePath = state.localFilePath
             )
-            updateGateway.launchApkInstaller(state.apkUri)
+            _uiEvents.trySend(DownloadUiEvent.LaunchApkInstaller(state.apkUri))
         }
     }
 
     fun refreshXLoginState() {
-        _isXLoggedIn.value = cookieGateway.hasValidXCookies()
+        viewModelScope.launch {
+            _isXLoggedIn.value = withContext(ioDispatcher) {
+                cookieGateway.hasValidXCookies()
+            }
+        }
     }
 
     fun logoutXAccount() {
-        cookieGateway.clearXCookies()
-        _isXLoggedIn.value = false
+        viewModelScope.launch {
+            withContext(ioDispatcher) {
+                cookieGateway.clearXCookies()
+            }
+            _isXLoggedIn.value = false
+        }
     }
 }

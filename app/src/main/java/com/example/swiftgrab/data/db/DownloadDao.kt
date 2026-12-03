@@ -2,10 +2,10 @@ package com.example.swiftgrab.data.db
 
 import androidx.room.Dao
 import androidx.room.Delete
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -29,7 +29,7 @@ interface DownloadDao {
     @Query("SELECT * FROM download_tasks WHERE status = :status ORDER BY createdAt ASC")
     suspend fun getTasksByStatus(status: DownloadStatus): List<DownloadTaskEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertTask(task: DownloadTaskEntity)
 
     @Update
@@ -94,6 +94,30 @@ interface DownloadDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
+    @Transaction
+    suspend fun flushProgressAndUpdateStatus(
+        id: String,
+        status: DownloadStatus,
+        errorMessage: String? = null,
+        progress: Float?,
+        downloadedBytes: Long?,
+        totalBytes: Long?,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
+        if (progress != null && downloadedBytes != null && totalBytes != null) {
+            updateProgress(
+                id = id,
+                progress = progress,
+                downloadedBytes = downloadedBytes,
+                totalBytes = totalBytes,
+                speed = "",
+                eta = "",
+                updatedAt = updatedAt
+            )
+        }
+        updateStatus(id = id, status = status, errorMessage = errorMessage, updatedAt = updatedAt)
+    }
+
     @Query(
         """
         UPDATE download_tasks
@@ -106,7 +130,7 @@ interface DownloadDao {
             eta = '',
             errorMessage = NULL,
             updatedAt = :updatedAt
-        WHERE id = :id
+        WHERE id = :id AND status != :canceledStatus
         """
     )
     suspend fun markCompleted(
@@ -114,6 +138,7 @@ interface DownloadDao {
         outputPath: String,
         totalBytes: Long,
         completedStatus: DownloadStatus = DownloadStatus.COMPLETED,
+        canceledStatus: DownloadStatus = DownloadStatus.CANCELED,
         updatedAt: Long = System.currentTimeMillis()
     )
 
@@ -142,6 +167,24 @@ interface DownloadDao {
             eta = '',
             errorMessage = NULL,
             updatedAt = :updatedAt
+        WHERE status = :downloadingStatus AND id NOT IN (:activeTaskIds)
+        """
+    )
+    suspend fun reconcileDownloadingTasksNotIn(
+        activeTaskIds: Set<String>,
+        downloadingStatus: DownloadStatus = DownloadStatus.DOWNLOADING,
+        pausedStatus: DownloadStatus = DownloadStatus.PAUSED,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int
+
+    @Query(
+        """
+        UPDATE download_tasks
+        SET status = :pausedStatus,
+            speed = '',
+            eta = '',
+            errorMessage = NULL,
+            updatedAt = :updatedAt
         WHERE id = :id AND status = :downloadingStatus
         """
     )
@@ -151,6 +194,28 @@ interface DownloadDao {
         pausedStatus: DownloadStatus = DownloadStatus.PAUSED,
         updatedAt: Long = System.currentTimeMillis()
     ): Int
+
+    @Transaction
+    suspend fun flushProgressAndReconcileToPaused(
+        id: String,
+        progress: Float?,
+        downloadedBytes: Long?,
+        totalBytes: Long?,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int {
+        if (progress != null && downloadedBytes != null && totalBytes != null) {
+            updateProgress(
+                id = id,
+                progress = progress,
+                downloadedBytes = downloadedBytes,
+                totalBytes = totalBytes,
+                speed = "",
+                eta = "",
+                updatedAt = updatedAt
+            )
+        }
+        return reconcileDownloadingTaskToPaused(id = id, updatedAt = updatedAt)
+    }
 
     @Delete
     suspend fun deleteTask(task: DownloadTaskEntity)

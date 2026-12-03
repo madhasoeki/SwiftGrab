@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.os.Build
 import android.util.Log
 import com.example.swiftgrab.data.db.AppDatabase
 import com.example.swiftgrab.data.prefs.UserPreferences
@@ -16,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class SwiftGrabApp : Application() {
 
@@ -38,11 +39,11 @@ class SwiftGrabApp : Application() {
     @Volatile
     private var engineInitFailed = false
     private val startupReconciliationDeferred = CompletableDeferred<Unit>()
+    private val pendingDestroyCleanupJob = AtomicReference<Job?>(null)
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
-        instance = this
 
         createNotificationChannels()
         reconcileInterruptedDownloadsAsync()
@@ -51,6 +52,11 @@ class SwiftGrabApp : Application() {
 
     suspend fun awaitStartupReconciliation() {
         startupReconciliationDeferred.await()
+    }
+
+    suspend fun awaitPendingCleanup() {
+        startupReconciliationDeferred.await()
+        pendingDestroyCleanupJob.get()?.join()
     }
 
     private fun reconcileInterruptedDownloadsAsync() {
@@ -72,21 +78,39 @@ class SwiftGrabApp : Application() {
 
     internal fun destroyProcessAsync(processId: String) {
         appScope.launch {
-            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                .onFailure { Log.d(TAG, "destroyProcessAsync ignored for $processId: ${it.message}") }
+            try {
+                YoutubeDL.getInstance().destroyProcessById(processId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.d(TAG, "destroyProcessAsync ignored for $processId: ${t.message}")
+            }
         }
     }
 
     internal fun pauseInterruptedDownloadsAsync(taskIds: List<String>) {
         if (taskIds.isEmpty()) return
-        appScope.launch {
+        val previousJob = pendingDestroyCleanupJob.get()
+        val job = appScope.launch {
+            previousJob?.join()
             for (taskId in taskIds) {
-                runCatching { YoutubeDL.getInstance().destroyProcessById(taskId) }
-                    .onFailure { Log.w(TAG, "Failed to destroy process on service destroy for $taskId", it) }
-                runCatching { repository.reconcileInterruptedDownload(taskId) }
-                    .onFailure { Log.e(TAG, "Failed to pause interrupted task $taskId on service destroy", it) }
+                try {
+                    YoutubeDL.getInstance().destroyProcessById(taskId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to destroy process on service destroy for $taskId", t)
+                }
+                try {
+                    repository.reconcileInterruptedDownload(taskId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed to pause interrupted task $taskId on service destroy", t)
+                }
             }
         }
+        pendingDestroyCleanupJob.set(job)
     }
 
     /**
@@ -117,41 +141,39 @@ class SwiftGrabApp : Application() {
     }
 
     private fun createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager =
-                getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notificationManager =
+            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-            val progressChannel = NotificationChannel(
-                CHANNEL_PROGRESS_ID,
-                getString(R.string.download_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.download_channel_description)
-                setShowBadge(false)
-            }
-
-            val completedChannel = NotificationChannel(
-                CHANNEL_COMPLETE_ID,
-                getString(R.string.notification_channel_completed_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = getString(R.string.notification_channel_completed_description)
-                setShowBadge(true)
-            }
-
-            val updatesChannel = NotificationChannel(
-                CHANNEL_UPDATES_ID,
-                getString(R.string.notification_channel_updates_name),
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = getString(R.string.notification_channel_updates_description)
-                setShowBadge(true)
-            }
-
-            notificationManager.createNotificationChannels(
-                listOf(progressChannel, completedChannel, updatesChannel)
-            )
+        val progressChannel = NotificationChannel(
+            CHANNEL_PROGRESS_ID,
+            getString(R.string.download_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.download_channel_description)
+            setShowBadge(false)
         }
+
+        val completedChannel = NotificationChannel(
+            CHANNEL_COMPLETE_ID,
+            getString(R.string.notification_channel_completed_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = getString(R.string.notification_channel_completed_description)
+            setShowBadge(true)
+        }
+
+        val updatesChannel = NotificationChannel(
+            CHANNEL_UPDATES_ID,
+            getString(R.string.notification_channel_updates_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = getString(R.string.notification_channel_updates_description)
+            setShowBadge(true)
+        }
+
+        notificationManager.createNotificationChannels(
+            listOf(progressChannel, completedChannel, updatesChannel)
+        )
     }
 
     /**
@@ -195,8 +217,5 @@ class SwiftGrabApp : Application() {
         const val CHANNEL_UPDATES_ID = "app_updates_channel"
 
         val internalTileToken: String = UUID.randomUUID().toString()
-
-        lateinit var instance: SwiftGrabApp
-            private set
     }
 }
