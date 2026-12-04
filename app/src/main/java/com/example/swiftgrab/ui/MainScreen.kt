@@ -50,6 +50,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,6 +111,7 @@ fun MainRoute(
     val coroutineScope = rememberCoroutineScope()
     var isSettingsOpen by rememberSaveable { mutableStateOf(false) }
     var isXLoginDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var xLoginDialogSessionId by rememberSaveable { mutableLongStateOf(0L) }
     var isManualDialogOpen by rememberSaveable { mutableStateOf(false) }
     var isClearCompletedConfirmOpen by rememberSaveable { mutableStateOf(false) }
     var selectedErrorTaskId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -254,7 +256,10 @@ fun MainRoute(
                 isSettingsOpen = false
                 viewModel.showUpdateDialogOrCheck()
             },
-            onOpenXLogin = { isXLoginDialogOpen = true },
+            onOpenXLogin = {
+                xLoginDialogSessionId++
+                isXLoginDialogOpen = true
+            },
             onLogoutX = {
                 viewModel.logoutXAccount()
                 Toast.makeText(
@@ -303,11 +308,18 @@ fun MainRoute(
     }
 
     if (isXLoginDialogOpen) {
+        val activeSessionId = xLoginDialogSessionId
         XLoginDialog(
-            onDismiss = { isXLoginDialogOpen = false },
+            onDismiss = {
+                if (xLoginDialogSessionId == activeSessionId) {
+                    isXLoginDialogOpen = false
+                }
+            },
             onLoginSuccess = {
                 viewModel.refreshXLoginState()
-                isXLoginDialogOpen = false
+                if (xLoginDialogSessionId == activeSessionId) {
+                    isXLoginDialogOpen = false
+                }
             },
             isAlreadyLoggedIn = uiState.isXLoggedIn,
             onFlushCookies = {
