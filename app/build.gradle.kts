@@ -9,10 +9,10 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val releaseVersionNameProp = providers.gradleProperty("releaseVersionName").orElse("0.0.6")
+val releaseVersionNameProp = providers.gradleProperty("releaseVersionName").orElse("0.0.7")
 val releaseVersionCodeProp = providers.gradleProperty("releaseVersionCode")
-    .map { it.toIntOrNull() ?: 6 }
-    .orElse(6)
+    .map { it.toIntOrNull() ?: 7 }
+    .orElse(7)
 val enableAbiSplitsProp = providers.gradleProperty("enableAbiSplits")
     .map { it.toBoolean() }
     .orElse(false)

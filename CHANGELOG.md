@@ -8,6 +8,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-04
+
 ### Ditambahkan
 - Dukungan pemisahan APK per-ABI beserta penomoran `versionCode` deterministik untuk rilis GitHub serta verifikasi integritas APK pembaruan lewat `checksums.txt` (SHA-256) dan sertifikat penandatangan.
 - Dialog konfirmasi saat menghapus riwayat unduhan selesai serta ringkasan progres multi-unduhan (`InboxStyle`) pada notifikasi foreground.
@@ -114,7 +116,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan
 ### Diperbaiki
 - Penyesuaian aturan ProGuard/R8 untuk `youtubedl-android` serta penyederhanaan tata letak dan aksesibilitas UI.
 
-[Unreleased]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.6...HEAD
+[Unreleased]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.7...HEAD
+[0.0.7]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.6...v0.0.7
 [0.0.6]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.5...v0.0.6
 [0.0.5]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.4...v0.0.5
 [0.0.4]: https://github.com/madhasoeki/SwiftGrab/compare/v0.0.3...v0.0.4
