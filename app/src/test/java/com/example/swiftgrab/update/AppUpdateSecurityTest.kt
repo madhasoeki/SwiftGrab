@@ -146,4 +146,38 @@ class AppUpdateSecurityTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun `sweepStaleStagingFiles removes expired tmp and inactive apk files while preserving active staging`() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val verifiedDir = File(context.cacheDir, "verified_apks").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        val now = 10_000_000_000L
+        val staleTmp = File(verifiedDir, "update_100_abc.tmp").apply {
+            writeText("stale-tmp")
+            setLastModified(now - (2L * 60L * 60L * 1000L))
+        }
+        val freshTmp = File(verifiedDir, "update_200_def.tmp").apply {
+            writeText("fresh-tmp")
+            setLastModified(now - (5L * 60L * 1000L))
+        }
+        val oldApk = File(verifiedDir, "update_100.apk").apply { writeText("old-apk") }
+        val activeApk = File(verifiedDir, "update_200.apk").apply { writeText("active-apk") }
+
+        try {
+            AppUpdateManager.sweepStaleStagingFiles(context, activeId = 200L, nowMs = now)
+            assertFalse(staleTmp.exists())
+            assertFalse(oldApk.exists())
+            assertTrue(freshTmp.exists())
+            assertTrue(activeApk.exists())
+
+            AppUpdateManager.sweepStaleStagingFiles(context, activeId = null, nowMs = now)
+            assertFalse(activeApk.exists())
+            assertTrue(freshTmp.exists())
+        } finally {
+            verifiedDir.deleteRecursively()
+        }
+    }
 }

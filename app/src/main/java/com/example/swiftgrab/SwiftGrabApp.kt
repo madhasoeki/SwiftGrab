@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -88,10 +89,8 @@ class SwiftGrabApp : Application() {
         }
     }
 
-    internal fun flushWebViewCookiesAsync(): Job {
-        return appScope.launch {
-            runCatching { android.webkit.CookieManager.getInstance().flush() }
-        }
+    internal suspend fun flushWebViewCookies(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
     }
 
     internal fun pauseInterruptedDownloadsAsync(

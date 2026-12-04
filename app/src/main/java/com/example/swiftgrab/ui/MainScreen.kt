@@ -1,6 +1,7 @@
 package com.example.swiftgrab.ui
 
 import android.Manifest
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.swiftgrab.BuildConfig
 import com.example.swiftgrab.R
+import com.example.swiftgrab.SwiftGrabApp
 import com.example.swiftgrab.data.db.DownloadStatus
 import com.example.swiftgrab.data.db.DownloadTaskEntity
 import com.example.swiftgrab.data.prefs.DownloadPreset
@@ -307,7 +309,15 @@ fun MainRoute(
                 viewModel.refreshXLoginState()
                 isXLoginDialogOpen = false
             },
-            isAlreadyLoggedIn = uiState.isXLoggedIn
+            isAlreadyLoggedIn = uiState.isXLoggedIn,
+            onFlushCookies = {
+                val app = context.applicationContext as? SwiftGrabApp ?: return@XLoginDialog
+                coroutineScope.launch {
+                    app.flushWebViewCookies().onFailure { error ->
+                        Log.w("MainRoute", "Failed to flush WebView cookies", error)
+                    }
+                }
+            }
         )
     }
 

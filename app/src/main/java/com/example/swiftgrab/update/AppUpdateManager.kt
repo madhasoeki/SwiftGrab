@@ -126,6 +126,7 @@ object AppUpdateManager {
     private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
     private const val DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS = 250L
     private const val DEFAULT_MAX_APK_TRANSFER_BYTES = 250L * 1024L * 1024L
+    private const val STALE_TMP_AGE_MS = 60L * 60L * 1000L
     private const val POLL_INTERVAL_ACTIVE_MS = 500L
     private const val POLL_INTERVAL_PAUSED_MS = 3_000L
     private const val MAX_API_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB
@@ -267,6 +268,23 @@ object AppUpdateManager {
     private fun verifiedApkFile(context: Context, downloadId: Long): File =
         File(verifiedApksDir(context), "update_$downloadId.apk")
 
+    internal fun sweepStaleStagingFiles(
+        context: Context,
+        activeId: Long?,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        verifiedApksDir(context).listFiles()?.forEach { file ->
+            val stale = when {
+                file.name.endsWith(".tmp") -> nowMs - file.lastModified() > STALE_TMP_AGE_MS
+                file.name.endsWith(".apk") -> activeId == null || file.name != "update_$activeId.apk"
+                else -> false
+            }
+            if (stale) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     private fun retirePreviousApkDownload(context: Context, previousId: Long?) {
         if (previousId == null) return
         activeTransfers.remove(previousId)
@@ -335,6 +353,7 @@ object AppUpdateManager {
         if (displacedPreviousId != null && displacedPreviousId != downloadId) {
             retirePreviousApkDownload(context, displacedPreviousId)
         }
+        sweepStaleStagingFiles(context, activeId = downloadId)
         return Result.success(downloadId)
     }
 
@@ -346,16 +365,22 @@ object AppUpdateManager {
         context: Context,
         preferences: UserPreferences
     ): ApkDownloadState? {
-        val record = preferences.getActiveApkDownloadRecord() ?: return null
+        val record = preferences.getActiveApkDownloadRecord()
+        if (record == null) {
+            sweepStaleStagingFiles(context, activeId = null)
+            return null
+        }
         val downloadId = record.downloadId
         val releaseTag = record.releaseTag
 
         if (!isNewerVersion(releaseTag, BuildConfig.VERSION_NAME)) {
             retirePreviousApkDownload(context, downloadId)
             preferences.clearActiveApkDownloadIfMatches(downloadId)
+            sweepStaleStagingFiles(context, activeId = null)
             return null
         }
 
+        sweepStaleStagingFiles(context, activeId = downloadId)
         val stagedFile = verifiedApkFile(context, downloadId)
         if (stagedFile.exists() && stagedFile.length() > 0L) {
             val checksumLookup = ApkVerifier.lookupChecksum(record.checksumsUrl, record.apkFileName)

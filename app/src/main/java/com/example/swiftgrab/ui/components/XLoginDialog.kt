@@ -78,7 +78,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.swiftgrab.R
-import com.example.swiftgrab.SwiftGrabApp
 import com.example.swiftgrab.data.cookies.CookieStorageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -96,7 +95,8 @@ fun XLoginDialog(
     onDismiss: () -> Unit,
     onLoginSuccess: () -> Unit,
     modifier: Modifier = Modifier,
-    isAlreadyLoggedIn: Boolean = false
+    isAlreadyLoggedIn: Boolean = false,
+    onFlushCookies: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -109,11 +109,9 @@ fun XLoginDialog(
 
     val handleDismiss = {
         if (!isAlreadyLoggedIn) {
-            val app = context.applicationContext as? SwiftGrabApp
             runCatching {
-                val cm = CookieManager.getInstance()
-                cm.removeAllCookies {
-                    app?.flushWebViewCookiesAsync()
+                CookieManager.getInstance().removeAllCookies {
+                    onFlushCookies()
                 }
             }
         }
