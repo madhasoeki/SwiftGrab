@@ -2,7 +2,7 @@
 <paths>
     <external-path
         name="public_downloads"
-        path="Download/" />
+        path="Download/SwiftGrab/" />
     <external-files-path
         name="external_downloads"
         path="Download/" />
@@ -12,4 +12,7 @@
     <cache-path
         name="shared_media_cache"
         path="shared_media/" />
+    <cache-path
+        name="verified_apks"
+        path="verified_apks/" />
 </paths>

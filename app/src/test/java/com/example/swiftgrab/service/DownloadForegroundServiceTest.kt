@@ -16,7 +16,7 @@ class DownloadForegroundServiceTest {
     @Test
     fun `paused notification id uses separate namespace and positive integer`() {
         val taskId = "test-task-123"
-        val expected = 200_000 + (taskId.hashCode() and 0x0FFF_FFFF)
+        val expected = 0x1000_0000 or (taskId.hashCode() and 0x0FFF_FFFF)
         val actual = DownloadForegroundService.pausedNotificationId(taskId)
 
         assertEquals(expected, actual)

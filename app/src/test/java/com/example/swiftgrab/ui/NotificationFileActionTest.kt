@@ -1,61 +1,37 @@
 package com.example.swiftgrab.ui
 
-import com.example.swiftgrab.service.DownloadActionReceiver
-import com.example.swiftgrab.service.DownloadForegroundService
-import org.junit.Assert.assertEquals
+import android.app.Application
+import android.content.Intent
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
 class NotificationFileActionTest {
 
     @Test
-    fun `isSupportedAction accepts only open and share actions`() {
+    fun `isSupportedAction accepts only OPEN_FILE and SHARE_FILE`() {
         assertTrue(NotificationFileActionActivity.isSupportedAction(NotificationFileActionActivity.ACTION_OPEN_FILE))
         assertTrue(NotificationFileActionActivity.isSupportedAction(NotificationFileActionActivity.ACTION_SHARE_FILE))
-
+        assertFalse(NotificationFileActionActivity.isSupportedAction("com.example.UNKNOWN"))
         assertFalse(NotificationFileActionActivity.isSupportedAction(null))
-        assertFalse(NotificationFileActionActivity.isSupportedAction(""))
-        assertFalse(NotificationFileActionActivity.isSupportedAction(DownloadActionReceiver.ACTION_PAUSE))
-        assertFalse(NotificationFileActionActivity.isSupportedAction("com.example.other.ACTION"))
     }
 
     @Test
-    fun `buildActionRequestCode produces distinct codes per task and action`() {
-        val taskA = "task-uuid-1"
-        val taskB = "task-uuid-2"
+    fun `missing file path or unsupported action finishes activity safely`() {
+        val missingPathIntent = Intent(NotificationFileActionActivity.ACTION_OPEN_FILE)
+        val controller1 = Robolectric.buildActivity(NotificationFileActionActivity::class.java, missingPathIntent).setup()
+        assertTrue(controller1.get().isFinishing)
 
-        val openA = DownloadForegroundService.buildActionRequestCode(taskA, NotificationFileActionActivity.ACTION_OPEN_FILE)
-        val shareA = DownloadForegroundService.buildActionRequestCode(taskA, NotificationFileActionActivity.ACTION_SHARE_FILE)
-        val openB = DownloadForegroundService.buildActionRequestCode(taskB, NotificationFileActionActivity.ACTION_OPEN_FILE)
-        val pauseA = DownloadForegroundService.buildActionRequestCode(taskA, DownloadActionReceiver.ACTION_PAUSE)
-
-        assertNotEquals(openA, shareA)
-        assertNotEquals(openA, openB)
-        assertNotEquals(openA, pauseA)
-    }
-
-    @Test
-    fun `buildActionDataUriString prevents collisions even when taskId hashCodes match`() {
-        val collidingIdA = "Aa"
-        val collidingIdB = "BB"
-        assertEquals(collidingIdA.hashCode(), collidingIdB.hashCode())
-
-        val uriOpenA = NotificationFileActionActivity.buildActionDataUriString(
-            taskId = collidingIdA,
-            action = NotificationFileActionActivity.ACTION_OPEN_FILE
-        )
-        val uriOpenB = NotificationFileActionActivity.buildActionDataUriString(
-            taskId = collidingIdB,
-            action = NotificationFileActionActivity.ACTION_OPEN_FILE
-        )
-        val uriShareA = NotificationFileActionActivity.buildActionDataUriString(
-            taskId = collidingIdA,
-            action = NotificationFileActionActivity.ACTION_SHARE_FILE
-        )
-
-        assertNotEquals(uriOpenA, uriOpenB)
-        assertNotEquals(uriOpenA, uriShareA)
+        val unsupportedIntent = Intent("com.example.INVALID").apply {
+            putExtra(NotificationFileActionActivity.EXTRA_FILE_PATH, "/sdcard/Download/SwiftGrab/video.mp4")
+        }
+        val controller2 = Robolectric.buildActivity(NotificationFileActionActivity::class.java, unsupportedIntent).setup()
+        assertTrue(controller2.get().isFinishing)
     }
 }

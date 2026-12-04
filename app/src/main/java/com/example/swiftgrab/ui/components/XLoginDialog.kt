@@ -15,11 +15,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,20 +54,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.swiftgrab.R
 import com.example.swiftgrab.data.cookies.CookieStorageManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Dialog layar penuh berisi WebView resmi X (x.com) untuk mengambil dan menyimpan
@@ -77,26 +94,68 @@ import com.example.swiftgrab.data.cookies.CookieStorageManager
 fun XLoginDialog(
     onDismiss: () -> Unit,
     onLoginSuccess: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAlreadyLoggedIn: Boolean = false,
+    onFlushCookies: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val coroutineScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var webProgress by remember { mutableFloatStateOf(0f) }
-    var isAuthDetected by remember { mutableStateOf(false) }
+    var isAuthDetected by rememberSaveable { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+
+    val handleDismiss = {
+        if (!isAlreadyLoggedIn) {
+            runCatching {
+                CookieManager.getInstance().removeAllCookies {
+                    onFlushCookies()
+                }
+            }
+        }
+        onDismiss()
+    }
+
+    DisposableEffect(lifecycleOwner, webViewInstance) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> webViewInstance?.onPause()
+                Lifecycle.Event.ON_RESUME -> webViewInstance?.onResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = LocalView.current
+        val isDarkTheme = isSystemInDarkTheme()
+        DisposableEffect(dialogView, isDarkTheme) {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, dialogView)
+                controller.isAppearanceLightStatusBars = !isDarkTheme
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
+            }
+            onDispose {}
+        }
+
         BackHandler {
             if (webViewInstance?.canGoBack() == true) {
                 webViewInstance?.goBack()
             } else {
-                onDismiss()
+                handleDismiss()
             }
         }
 
@@ -125,7 +184,7 @@ fun XLoginDialog(
                         },
                         navigationIcon = {
                             IconButton(
-                                onClick = onDismiss,
+                                onClick = handleDismiss,
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
@@ -137,28 +196,48 @@ fun XLoginDialog(
                         },
                         actions = {
                             Button(
+                                enabled = !isSaving,
                                 onClick = {
+                                    if (isSaving) return@Button
                                     val cm = CookieManager.getInstance()
                                     val xCookies = cm.getCookie("https://x.com") ?: ""
                                     val twitterCookies = cm.getCookie("https://twitter.com") ?: ""
-                                    val merged = when {
-                                        xCookies.isNotBlank() && twitterCookies.isNotBlank() -> "$xCookies; $twitterCookies"
-                                        xCookies.isNotBlank() -> xCookies
-                                        else -> twitterCookies
-                                    }
+                                    val merged = mergeCookieHeadersWithPrecedence(
+                                        primaryHeader = xCookies,
+                                        fallbackHeader = twitterCookies
+                                    )
 
                                     if (CookieStorageManager.containsAuthTokens(merged)) {
-                                        CookieStorageManager.saveXCookies(context, merged)
-                                        Toast.makeText(
-                                            context,
-                                            resources.getString(R.string.x_login_success),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        onLoginSuccess()
+                                        isSaving = true
+                                        val appContext = context.applicationContext
+                                        coroutineScope.launch {
+                                            withContext(NonCancellable) {
+                                                val saved = withContext(Dispatchers.IO) {
+                                                    CookieStorageManager.saveXCookies(appContext, merged)
+                                                }
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    isSaving = false
+                                                    if (saved) {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            resources.getString(R.string.x_login_success),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                        onLoginSuccess()
+                                                    } else {
+                                                        Toast.makeText(
+                                                            appContext,
+                                                            resources.getString(R.string.x_login_save_failed),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                            }
+                                        }
                                     } else {
                                         Toast.makeText(
                                             context,
-                                            "Belum ada sesi login (auth_token) yang terdeteksi. Silakan login terlebih dahulu.",
+                                            resources.getString(R.string.x_login_missing_auth),
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
@@ -179,7 +258,7 @@ fun XLoginDialog(
                                 ),
                                 modifier = Modifier
                                     .padding(end = 8.dp)
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
@@ -208,9 +287,9 @@ fun XLoginDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(paddingValues)
+                    .consumeWindowInsets(paddingValues)
                     .imePadding()
             ) {
-                // Loading Progress Bar
                 if (webProgress > 0f && webProgress < 1f) {
                     LinearProgressIndicator(
                         progress = { webProgress },
@@ -222,7 +301,6 @@ fun XLoginDialog(
                     )
                 }
 
-                // Authentication Status Banner
                 AnimatedVisibility(
                     visible = isAuthDetected,
                     enter = fadeIn(),
@@ -230,7 +308,9 @@ fun XLoginDialog(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -260,7 +340,6 @@ fun XLoginDialog(
                     }
                 }
 
-                // Embedded Webview
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -283,7 +362,6 @@ fun XLoginDialog(
                                     builtInZoomControls = true
                                     displayZoomControls = false
 
-                                    // Replace '; wv' to appear as standard modern mobile browser
                                     val currentUa = userAgentString
                                     if (currentUa.contains("; wv")) {
                                         userAgentString = currentUa.replace("; wv", "")
@@ -318,18 +396,29 @@ fun XLoginDialog(
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        checkCookiesForAuth(url)
+                                        checkCookiesForAuth()
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        checkCookiesForAuth(url)
+                                        checkCookiesForAuth()
                                     }
 
-                                    private fun checkCookiesForAuth(url: String?) {
-                                        val cookies = cookieManager.getCookie(url ?: "https://x.com")
-                                        if (CookieStorageManager.containsAuthTokens(cookies)) {
-                                            isAuthDetected = true
-                                        }
+                                    override fun doUpdateVisitedHistory(
+                                        view: WebView?,
+                                        url: String?,
+                                        isReload: Boolean
+                                    ) {
+                                        checkCookiesForAuth()
+                                    }
+
+                                    private fun checkCookiesForAuth() {
+                                        val xCookies = cookieManager.getCookie("https://x.com") ?: ""
+                                        val twitterCookies = cookieManager.getCookie("https://twitter.com") ?: ""
+                                        val merged = mergeCookieHeadersWithPrecedence(
+                                            primaryHeader = xCookies,
+                                            fallbackHeader = twitterCookies
+                                        )
+                                        isAuthDetected = CookieStorageManager.containsAuthTokens(merged)
                                     }
                                 }
 
@@ -337,20 +426,44 @@ fun XLoginDialog(
                                 webViewInstance = this
                             }
                         },
+                        onRelease = { wv ->
+                            wv.stopLoading()
+                            wv.webChromeClient = null
+                            wv.webViewClient = WebViewClient()
+                            (wv.parent as? ViewGroup)?.removeView(wv)
+                            wv.removeAllViews()
+                            wv.destroy()
+                            if (webViewInstance === wv) {
+                                webViewInstance = null
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             }
         }
+    }
+}
 
-        DisposableEffect(Unit) {
-            onDispose {
-                webViewInstance?.stopLoading()
-                webViewInstance?.destroy()
-                webViewInstance = null
+internal fun mergeCookieHeadersWithPrecedence(
+    primaryHeader: String,
+    fallbackHeader: String
+): String {
+    val map = LinkedHashMap<String, String>()
+    for (source in listOf(fallbackHeader, primaryHeader)) {
+        source.split(';').forEach { part ->
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx > 0) {
+                val name = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                if (name.isNotEmpty() && value.isNotEmpty()) {
+                    map[name] = value
+                }
             }
         }
     }
+    return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
 }
 
 private val ALLOWED_AUTH_DOMAINS = listOf(

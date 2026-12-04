@@ -86,6 +86,27 @@ class DownloadProgressParserTest {
     }
 
     @Test
+    fun `preserves lastKnownProgress on non-progress log lines`() {
+        val mergerLine = "[Merger] Merging formats into \"output.mp4\""
+        val debugLine = "[debug] Command-line config: ['-v']"
+        val destinationLine = "[download] Destination: 100% Best of 500MB.mp4"
+
+        for (line in listOf(mergerLine, debugLine, destinationLine)) {
+            val parsed = DownloadProgressParser.parse(
+                callbackProgress = -1f,
+                callbackEtaSeconds = -1L,
+                rawLine = line,
+                lastKnownTotalBytes = 500_000L,
+                lastKnownDownloadedBytes = 495_000L,
+                lastKnownProgress = 99.0f
+            )
+            assertEquals("Line $line should preserve progress", 99.0f, parsed.progress, 0.01f)
+            assertEquals("Line $line should preserve totalBytes", 500_000L, parsed.totalBytes)
+            assertEquals("Line $line should preserve downloadedBytes", 495_000L, parsed.downloadedBytes)
+        }
+    }
+
+    @Test
     fun `throttler limits updates to minimum 250ms interval`() {
         var fakeTime = 1000L
         val throttler = UpdateThrottler(minIntervalMs = 250L) { fakeTime }
@@ -104,5 +125,33 @@ class DownloadProgressParserTest {
         fakeTime = 1260L
         assertFalse(throttler.shouldUpdate())
         assertTrue(throttler.shouldUpdate(force = true))
+    }
+
+    @Test
+    fun `parse prioritizes recognized line percent over zero callbackProgress`() {
+        val line = "[download]  42.5% of  100.00MiB at    5.00MiB/s ETA 00:11"
+        val parsed = DownloadProgressParser.parse(
+            callbackProgress = 0f,
+            callbackEtaSeconds = 11L,
+            rawLine = line
+        )
+
+        assertEquals(42.5f, parsed.progress, 0.01f)
+        assertEquals(42L * 1024L * 1024L + 512L * 1024L, parsed.downloadedBytes)
+    }
+
+    @Test
+    fun `parse retains lastKnownDownloadedBytes without recomputing when no new progress arrives`() {
+        val parsed = DownloadProgressParser.parse(
+            callbackProgress = -1f,
+            callbackEtaSeconds = -1L,
+            rawLine = "[Merger] Merging formats into \"final.mp4\"",
+            lastKnownTotalBytes = 1_000_000L,
+            lastKnownDownloadedBytes = 950_000L,
+            lastKnownProgress = 80.0f
+        )
+
+        assertEquals(80.0f, parsed.progress, 0.01f)
+        assertEquals(950_000L, parsed.downloadedBytes)
     }
 }

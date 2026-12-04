@@ -19,6 +19,11 @@ import com.example.swiftgrab.ui.ShareInterceptActivity
  */
 class QuickClipboardTileService : TileService() {
 
+    override fun onTileAdded() {
+        super.onTileAdded()
+        updateTileState()
+    }
+
     override fun onStartListening() {
         super.onStartListening()
         updateTileState()
@@ -60,7 +65,7 @@ class QuickClipboardTileService : TileService() {
 
     private fun updateTileState() {
         val tile = qsTile ?: return
-        tile.state = Tile.STATE_ACTIVE
+        tile.state = Tile.STATE_INACTIVE
         tile.label = getString(R.string.tile_quick_download)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = getString(R.string.tile_quick_download_desc)

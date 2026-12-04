@@ -179,7 +179,7 @@ class BrandAndSheetsUiTest {
             }
         }
 
-        composeTestRule.onNodeWithText("v0.0.5 • Zero-Paste Media Downloader").assertIsDisplayed()
+        composeTestRule.onNodeWithText("v0.0.5 • Tangkap media instan tanpa iklan").assertIsDisplayed()
         composeTestRule.onNodeWithText("Pengaturan SwiftGrab")
             .assertIsDisplayed()
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))

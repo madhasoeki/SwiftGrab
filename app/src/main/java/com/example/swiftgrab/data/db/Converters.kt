@@ -1,5 +1,6 @@
 package com.example.swiftgrab.data.db
 
+import android.util.Log
 import androidx.room.TypeConverter
 
 class Converters {
@@ -11,6 +12,7 @@ class Converters {
         return try {
             DownloadStatus.valueOf(value)
         } catch (_: IllegalArgumentException) {
+            Log.w("Converters", "Unknown DownloadStatus value '$value'; falling back to FAILED")
             DownloadStatus.FAILED
         }
     }

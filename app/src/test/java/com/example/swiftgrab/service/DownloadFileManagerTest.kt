@@ -3,7 +3,9 @@ package com.example.swiftgrab.service
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -17,48 +19,92 @@ class DownloadFileManagerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `cleanup removes staging directory and temp files`() {
-        val rootDir = tempFolder.newFolder("downloads")
-        val taskId = "test-task-123"
-        val stagingDir = File(rootDir, ".staging_$taskId").apply { mkdirs() }
+    fun `findCompletedMediaFile rejects part, aria2, thumbnail, info json, and zero byte files`() {
+        val stagingDir = tempFolder.newFolder(".staging_filter_test")
 
-        val partFile = File(stagingDir, "video.mp4.part").apply { writeText("partial") }
-        val ariaFile = File(stagingDir, "video.mp4.aria2").apply { writeText("aria") }
+        File(stagingDir, "video.mp4.part").apply { writeText("partial-data") }
+        File(stagingDir, "video.mp4.part-Frag12").apply { writeText("fragment-data") }
+        File(stagingDir, "video.mp4.aria2").apply { writeText("aria2-control") }
+        File(stagingDir, "thumb.webp").apply { writeText("image-bytes") }
+        File(stagingDir, "thumb.jpg").apply { writeText("jpeg-bytes") }
+        File(stagingDir, "meta.info.json").apply { writeText("{}") }
+        File(stagingDir, "empty.mp4").apply { createNewFile() }
 
-        assertTrue(partFile.exists())
-        assertTrue(ariaFile.exists())
+        assertNull(DownloadFileManager.findCompletedMediaFile(stagingDir))
 
-        stagingDir.deleteRecursively()
-        assertFalse(stagingDir.exists())
+        val completedVideo = File(stagingDir, "final_clip [abc].mp4").apply {
+            writeText("real-video-stream")
+        }
+        val detected = DownloadFileManager.findCompletedMediaFile(stagingDir)
+        assertNotNull(detected)
+        assertEquals(completedVideo.absolutePath, detected?.absolutePath)
     }
 
     @Test
-    fun `completed media file is identified and promoted`() {
-        val rootDir = tempFolder.newFolder("downloads_final")
-        val taskId = "test-task-456"
-        val stagingDir = File(rootDir, ".staging_$taskId").apply { mkdirs() }
+    fun `findCompletedMediaFile preserves completed titles containing part1 while excluding partial fragments and dotfiles`() {
+        val stagingDir = tempFolder.newFolder(".staging_part1_test")
 
-        val completedVideo = File(stagingDir, "sample_video [123].mp4").apply {
-            writeText("video-content-complete")
+        File(stagingDir, ".task_cookies.txt").apply { writeText("# Netscape HTTP Cookie File") }
+        File(stagingDir, "video.mp4.part").apply { writeText("partial") }
+        File(stagingDir, "video.mp4.part1").apply { writeText("partial-seg") }
+        File(stagingDir, "video.mp4.part-frag2").apply { writeText("partial-frag") }
+
+        assertNull(DownloadFileManager.findCompletedMediaFile(stagingDir))
+
+        val legitimateEpisode = File(stagingDir, "clip.part1 [id123].mp4").apply {
+            writeText("completed-episode-bytes")
+        }
+        val detected = DownloadFileManager.findCompletedMediaFile(stagingDir)
+        assertNotNull(detected)
+        assertEquals(legitimateEpisode.absolutePath, detected?.absolutePath)
+    }
+
+    @Test
+    fun `findCompletedMediaFile prefers media extension over larger sidecar file`() {
+        val stagingDir = tempFolder.newFolder(".staging_media_pref")
+
+        File(stagingDir, "large_notes.txt").apply {
+            writeText("x".repeat(500))
+        }
+        val audioFile = File(stagingDir, "podcast_episode.m4a").apply {
+            writeText("audio-data")
         }
 
-        val mediaFiles = stagingDir.listFiles { file ->
-            !file.name.endsWith(".part") &&
-                !file.name.endsWith(".aria2") &&
-                !file.name.endsWith(".ytdl") &&
-                !file.name.endsWith(".temp")
+        val detected = DownloadFileManager.findCompletedMediaFile(stagingDir)
+        assertNotNull(detected)
+        assertEquals(audioFile.absolutePath, detected?.absolutePath)
+    }
+
+    @Test
+    fun `safeStagingDir rejects path traversal and invalid taskIds`() {
+        val baseDir = tempFolder.newFolder("staging_base")
+        val invalidIds = listOf("", "   ", "../escape", "foo/bar", "foo\\bar", "..")
+        for (invalidId in invalidIds) {
+            try {
+                DownloadFileManager.safeStagingDir(baseDir, invalidId)
+                fail("Expected IllegalArgumentException for taskId='$invalidId'")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
         }
 
-        assertNotNull(mediaFiles)
-        assertEquals(1, mediaFiles?.size)
-        assertEquals("sample_video [123].mp4", mediaFiles?.first()?.name)
+        val safe = DownloadFileManager.safeStagingDir(baseDir, "valid-task-uuid-1")
+        assertEquals(File(baseDir, ".staging_valid-task-uuid-1").canonicalPath, safe.canonicalPath)
+    }
 
-        val targetFile = File(rootDir, completedVideo.name)
-        assertTrue(completedVideo.renameTo(targetFile))
-        assertTrue(targetFile.exists())
-        assertEquals("video-content-complete", targetFile.readText())
-        stagingDir.deleteRecursively()
-        assertFalse(stagingDir.exists())
+    @Test
+    fun `reserveUniqueTargetFile creates distinct files when target name already exists`() {
+        val targetDir = tempFolder.newFolder("reserve_unique")
+        File(targetDir, "video.mp4").writeText("existing")
+
+        val reserved1 = DownloadFileManager.reserveUniqueTargetFile(targetDir, "video.mp4") { 999L }
+        assertNotNull(reserved1)
+        assertEquals("video_999.mp4", reserved1.name)
+        assertTrue(reserved1.exists())
+
+        val reserved2 = DownloadFileManager.reserveUniqueTargetFile(targetDir, "video.mp4") { 999L }
+        assertNotNull(reserved2)
+        assertEquals("video_999_1.mp4", reserved2.name)
     }
 
     @Test

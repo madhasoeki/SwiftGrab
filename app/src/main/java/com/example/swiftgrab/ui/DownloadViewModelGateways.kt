@@ -26,10 +26,10 @@ internal interface DownloadEngineGateway {
 }
 
 internal interface DownloadServiceGateway {
-    fun startDownload(url: String, preset: DownloadPreset, taskId: String? = null)
-    fun pause(taskId: String)
-    fun resume(taskId: String)
-    fun cancel(taskId: String)
+    fun startDownload(url: String, preset: DownloadPreset, taskId: String? = null): Boolean
+    fun pause(taskId: String): Boolean
+    fun resume(taskId: String): Boolean
+    fun cancel(taskId: String): Boolean
     fun cleanupTemporaryFiles(taskId: String)
 }
 
@@ -50,9 +50,6 @@ internal interface AppUpdateGateway {
     fun enqueueApkDownload(updateInfo: AppUpdateInfo): Result<Long>
     fun observeApkDownload(downloadId: Long, releaseTag: String): Flow<ApkDownloadState>
     fun canInstallPackages(): Boolean
-    fun launchApkInstaller(apkUri: Uri): Boolean
-    fun launchUnknownSourcesSettings(): Boolean
-    fun openReleasePage(url: String)
 }
 
 internal class AndroidDownloadEngineGateway(
@@ -63,9 +60,9 @@ internal class AndroidDownloadEngineGateway(
 
     override fun getYtDlpVersion(): String {
         return try {
-            YoutubeDL.getInstance().versionName(app) ?: "Siap"
+            YoutubeDL.getInstance().versionName(app).orEmpty()
         } catch (_: Throwable) {
-            "Siap"
+            ""
         }
     }
 
@@ -95,8 +92,8 @@ internal class AndroidDownloadServiceGateway(
     private val context: Context
 ) : DownloadServiceGateway {
 
-    override fun startDownload(url: String, preset: DownloadPreset, taskId: String?) {
-        DownloadForegroundService.startDownload(
+    override fun startDownload(url: String, preset: DownloadPreset, taskId: String?): Boolean {
+        return DownloadForegroundService.startDownload(
             context = context,
             url = url,
             preset = preset,
@@ -104,16 +101,16 @@ internal class AndroidDownloadServiceGateway(
         )
     }
 
-    override fun pause(taskId: String) {
-        DownloadForegroundService.pause(context, taskId)
+    override fun pause(taskId: String): Boolean {
+        return DownloadForegroundService.pause(context, taskId)
     }
 
-    override fun resume(taskId: String) {
-        DownloadForegroundService.resume(context, taskId)
+    override fun resume(taskId: String): Boolean {
+        return DownloadForegroundService.resume(context, taskId)
     }
 
-    override fun cancel(taskId: String) {
-        DownloadForegroundService.cancel(context, taskId)
+    override fun cancel(taskId: String): Boolean {
+        return DownloadForegroundService.cancel(context, taskId)
     }
 
     override fun cleanupTemporaryFiles(taskId: String) {
@@ -180,17 +177,5 @@ internal class AndroidAppUpdateGateway(
 
     override fun canInstallPackages(): Boolean {
         return AppUpdateManager.canInstallPackages(context)
-    }
-
-    override fun launchApkInstaller(apkUri: Uri): Boolean {
-        return AppUpdateManager.launchApkInstaller(context, apkUri)
-    }
-
-    override fun launchUnknownSourcesSettings(): Boolean {
-        return AppUpdateManager.launchUnknownSourcesSettings(context)
-    }
-
-    override fun openReleasePage(url: String) {
-        AppUpdateManager.openReleasePage(context, url)
     }
 }

@@ -21,13 +21,14 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
 
 data class FinalizedDownload(
     val outputPath: String,
     val fileSize: Long,
     val file: File? = null,
-    val displayName: String = ""
+    val displayName: String = "",
+    val scanPath: String? = file?.absolutePath
 )
 
 object DownloadFileManager {
@@ -36,22 +37,20 @@ object DownloadFileManager {
     private const val FOLDER_NAME = "SwiftGrab"
     private const val COPY_BUFFER_SIZE = 32 * 1024
     private val exportLock = Any()
-    private val taskExportLocks = ConcurrentHashMap<String, Any>()
-    private val canceledExportTasks = ConcurrentHashMap.newKeySet<String>()
 
     internal fun getTaskLock(taskId: String): Any =
-        taskExportLocks.getOrPut(taskId) { Any() }
+        StagingDirectoryManager.getTaskLock(taskId)
 
     fun markTaskCanceled(taskId: String) {
-        canceledExportTasks.add(taskId)
+        StagingDirectoryManager.markTaskCanceled(taskId)
     }
 
     fun clearTaskCanceled(taskId: String) {
-        canceledExportTasks.remove(taskId)
+        StagingDirectoryManager.clearTaskCanceled(taskId)
     }
 
     fun isTaskCanceled(taskId: String): Boolean =
-        canceledExportTasks.contains(taskId)
+        StagingDirectoryManager.isTaskCanceled(taskId)
 
     /**
      * Direktori publik bawaan untuk unduhan SwiftGrab:
@@ -87,7 +86,7 @@ object DownloadFileManager {
         }
         val allowedRoots = buildList {
             try {
-                add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).canonicalPath)
+                add(getDefaultDownloadDir().canonicalPath)
             } catch (_: Exception) {}
             context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
                 runCatching { add(it.canonicalPath) }
@@ -149,59 +148,17 @@ object DownloadFileManager {
      * Disimpan di penyimpanan internal aplikasi agar yt-dlp dan aria2c selalu memiliki izin tulis penuh,
      * dengan fallback ke tata letak staging lama agar tugas yang dijeda sebelum pembaruan tetap bisa dilanjutkan.
      */
-    fun getStagingDir(context: Context, taskId: String): File {
-        val legacyDownloadStaging = safeStagingDir(getDownloadDir(context), taskId)
-        if (legacyDownloadStaging.exists()) {
-            return legacyDownloadStaging
-        }
+    fun getStagingDir(context: Context, taskId: String): File =
+        StagingDirectoryManager.getStagingDir(context, taskId, ::getDefaultDownloadDir)
 
-        val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        val previousLayoutStaging = safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId)
-        if (previousLayoutStaging.exists()) {
-            return previousLayoutStaging
-        }
-
-        val staging = safeStagingDir(File(appDownloadsBase, "staging"), taskId)
-        if (!staging.exists()) {
-            staging.mkdirs()
-        }
-        return staging
-    }
+    internal fun candidateStagingDirs(context: Context, taskId: String): List<File> =
+        StagingDirectoryManager.candidateStagingDirs(context, taskId, ::getDefaultDownloadDir)
 
     /**
      * Menghapus semua berkas unduhan sementara (.part, .aria2, .ytdl, dll.) untuk tugas yang dibatalkan.
      */
     fun cleanupTemporaryFiles(context: Context, taskId: String) {
-        synchronized(getTaskLock(taskId)) {
-            try {
-                val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                    ?: File(context.filesDir, "downloads")
-                val dirsToDelete = listOf(
-                    safeStagingDir(File(appDownloadsBase, "staging"), taskId),
-                    safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId),
-                    safeStagingDir(getDownloadDir(context), taskId)
-                )
-                for (stagingDir in dirsToDelete) {
-                    if (stagingDir.exists()) {
-                        stagingDir.deleteRecursively()
-                        Log.d(TAG, "Deleted staging directory for task: $taskId (${stagingDir.absolutePath})")
-                    }
-                }
-
-                // Bersihkan berkas sisa di direktori unduhan jika ada
-                val downloadDir = getDownloadDir(context)
-                downloadDir.listFiles { file ->
-                    file.name.contains(taskId) && (
-                        file.name.endsWith(".part") ||
-                            file.name.endsWith(".aria2") ||
-                            file.name.endsWith(".ytdl")
-                        )
-                }?.forEach { it.delete() }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cleaning up temporary files for task: $taskId", e)
-            }
-        }
+        StagingDirectoryManager.cleanupTemporaryFiles(context, taskId, ::getDefaultDownloadDir)
     }
 
     /**
@@ -228,18 +185,8 @@ object DownloadFileManager {
         }
     }
 
-    internal fun safeStagingDir(baseDir: File, taskId: String): File {
-        require(taskId.isNotBlank() && !taskId.contains('/') && !taskId.contains('\\') && !taskId.contains("..")) {
-            "Invalid taskId for staging directory"
-        }
-        val child = File(baseDir, ".staging_$taskId")
-        val baseCanonical = baseDir.canonicalFile
-        val childCanonical = child.canonicalFile
-        require(childCanonical.parentFile == baseCanonical) {
-            "Staging directory escaped base directory"
-        }
-        return child
-    }
+    internal fun safeStagingDir(baseDir: File, taskId: String): File =
+        StagingDirectoryManager.safeStagingDir(baseDir, taskId)
 
     /**
      * Memindahkan berkas media selesai ke direktori unduhan akhir dan memicu pemindaian media.
@@ -266,21 +213,21 @@ object DownloadFileManager {
     fun finalizeCompletedMedia(
         context: Context,
         taskId: String,
-        isCanceled: () -> Boolean = { false }
+        isCanceled: () -> Boolean = { false },
+        deferStagingCleanup: Boolean = false
     ): FinalizedDownload? {
         val checkCanceled = { isTaskCanceled(taskId) || isCanceled() || Thread.currentThread().isInterrupted }
         if (checkCanceled()) {
             throw CancellationException("Download canceled before export")
         }
 
-        val appDownloadsBase = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "downloads")
-        val stagingDir = safeStagingDir(File(appDownloadsBase, "staging"), taskId).takeIf { it.exists() }
-            ?: safeStagingDir(File(appDownloadsBase, FOLDER_NAME), taskId).takeIf { it.exists() }
-            ?: safeStagingDir(getDownloadDir(context), taskId).takeIf { it.exists() }
-            ?: return null
-
-        val completed = findCompletedMediaFile(stagingDir) ?: return null
+        val candidateMatches = candidateStagingDirs(context, taskId)
+            .asSequence()
+            .filter { it.exists() }
+            .mapNotNull { dir -> findCompletedMediaFile(dir)?.let { file -> dir to file } }
+            .firstOrNull() ?: return null
+        val stagingDir = candidateMatches.first
+        val completed = candidateMatches.second
         val fileSize = completed.length()
         val displayName = completed.name
 
@@ -305,7 +252,8 @@ object DownloadFileManager {
                     fileSize = fileSize,
                     displayName = displayName,
                     stagingDir = stagingDir,
-                    checkCanceled = checkCanceled
+                    checkCanceled = checkCanceled,
+                    deferStagingCleanup = deferStagingCleanup
                 )
                 if (directSelected != null) {
                     return directSelected
@@ -313,14 +261,23 @@ object DownloadFileManager {
             }
 
             val treeUri = customUriStr.toUri()
-            val docUri = copyToSafTreeUri(context, taskId, completed, treeUri, checkCanceled)
+            val docUri = copyToSafTreeUri(
+                context = context,
+                taskId = taskId,
+                source = completed,
+                treeUri = treeUri,
+                checkCanceled = checkCanceled,
+                deleteSourceOnSuccess = !deferStagingCleanup
+            )
             if (docUri != null) {
                 synchronized(getTaskLock(taskId)) {
                     if (checkCanceled()) {
                         deleteSafDocumentQuietly(context, docUri)
                         throw CancellationException("Download canceled during SAF export")
                     }
-                    stagingDir.deleteRecursively()
+                    if (!deferStagingCleanup) {
+                        stagingDir.deleteRecursively()
+                    }
                 }
                 return buildSafFinalizedResult(context, docUri, fileSize, displayName)
             }
@@ -339,7 +296,8 @@ object DownloadFileManager {
             fileSize = fileSize,
             displayName = displayName,
             stagingDir = stagingDir,
-            checkCanceled = checkCanceled
+            checkCanceled = checkCanceled,
+            deferStagingCleanup = deferStagingCleanup
         )
         if (directMoved != null) {
             return directMoved
@@ -347,30 +305,38 @@ object DownloadFileManager {
 
         // 3. Fallback ke MediaStore.Downloads (Android 10+) jika penulisan File langsung ke Download/SwiftGrab dibatasi
         if (customPath.isNullOrBlank()) {
-            val mediaStoreUri = copyToMediaStoreDownloads(context, taskId, completed, checkCanceled)
+            val mediaStoreUri = copyToMediaStoreDownloads(
+                context = context,
+                taskId = taskId,
+                source = completed,
+                checkCanceled = checkCanceled,
+                deleteSourceOnSuccess = !deferStagingCleanup
+            )
             if (mediaStoreUri != null) {
                 synchronized(getTaskLock(taskId)) {
                     if (checkCanceled()) {
                         deleteMediaStoreItemQuietly(context, mediaStoreUri)
                         throw CancellationException("Download canceled during MediaStore export")
                     }
-                    stagingDir.deleteRecursively()
+                    if (!deferStagingCleanup) {
+                        stagingDir.deleteRecursively()
+                    }
                 }
                 val resolvedPath = resolveMediaStoreFilePath(context, mediaStoreUri)
                 if (resolvedPath != null) {
                     val mediaFile = File(resolvedPath)
-                    if (mediaFile.exists() && mediaFile.length() > 0L && (fileSize <= 0L || mediaFile.length() == fileSize)) {
-                        scanMediaPath(context, mediaFile.absolutePath)
-                        if (mediaFile.canRead() && isPathShareableViaFileProvider(context, mediaFile)) {
-                            return FinalizedDownload(
-                                outputPath = mediaFile.absolutePath,
-                                fileSize = mediaFile.length(),
-                                file = mediaFile,
-                                displayName = displayName
-                            )
-                        }
-                    } else if (resolvedPath.startsWith("/")) {
-                        scanMediaPath(context, resolvedPath)
+                    if (mediaFile.exists() &&
+                        mediaFile.length() > 0L &&
+                        (fileSize <= 0L || mediaFile.length() == fileSize) &&
+                        mediaFile.canRead() &&
+                        isPathShareableViaFileProvider(context, mediaFile)
+                    ) {
+                        return FinalizedDownload(
+                            outputPath = mediaFile.absolutePath,
+                            fileSize = mediaFile.length(),
+                            file = mediaFile,
+                            displayName = displayName
+                        )
                     }
                 }
                 return FinalizedDownload(
@@ -395,9 +361,23 @@ object DownloadFileManager {
         fileSize: Long,
         displayName: String,
         stagingDir: File,
-        checkCanceled: () -> Boolean
+        checkCanceled: () -> Boolean,
+        deferStagingCleanup: Boolean
     ): FinalizedDownload? {
         var allocatedTarget: File? = null
+        var renamedFromCompleted = false
+        val restoreRenamedOrCleanupTarget = { target: File? ->
+            if (target != null) {
+                val restored = if (renamedFromCompleted && !completed.exists() && target.exists()) {
+                    target.renameTo(completed)
+                } else {
+                    true
+                }
+                if (restored && target.exists() && (completed.exists() || target.length() == 0L)) {
+                    target.delete()
+                }
+            }
+        }
         val moved: File? = try {
             if (checkCanceled()) {
                 throw CancellationException("Download canceled before direct move")
@@ -408,9 +388,15 @@ object DownloadFileManager {
             val targetFile = reserveUniqueTargetFile(targetDir, completed.name)
             allocatedTarget = targetFile
             val resultFile = if (completed.renameTo(targetFile)) {
+                renamedFromCompleted = true
                 targetFile
             } else {
-                copyAndDelete(completed, targetFile, checkCanceled)
+                copyToFile(
+                    source = completed,
+                    destination = targetFile,
+                    deleteSource = !deferStagingCleanup,
+                    checkCanceled = checkCanceled
+                )
             }
             synchronized(getTaskLock(taskId)) {
                 if (checkCanceled()) {
@@ -420,12 +406,12 @@ object DownloadFileManager {
                     throw CancellationException("Download canceled during direct move")
                 }
                 if (resultFile.exists() && resultFile.length() > 0L && (fileSize <= 0L || resultFile.length() == fileSize)) {
-                    stagingDir.deleteRecursively()
+                    if (!deferStagingCleanup) {
+                        stagingDir.deleteRecursively()
+                    }
                     resultFile
                 } else {
-                    if (completed.exists()) {
-                        allocatedTarget.delete()
-                    }
+                    restoreRenamedOrCleanupTarget(allocatedTarget)
                     null
                 }
             }
@@ -434,16 +420,11 @@ object DownloadFileManager {
             throw ce
         } catch (e: Exception) {
             Log.w(TAG, "Direct file move failed for ${targetDir.absolutePath}: ${e.message}")
-            allocatedTarget?.let {
-                if (it.exists() && completed.exists()) {
-                    it.delete()
-                }
-            }
+            restoreRenamedOrCleanupTarget(allocatedTarget)
             null
         }
 
         if (moved != null) {
-            scanMediaFile(context, moved)
             return FinalizedDownload(
                 outputPath = moved.absolutePath,
                 fileSize = moved.length().takeIf { it > 0L } ?: fileSize,
@@ -462,8 +443,6 @@ object DownloadFileManager {
     ): FinalizedDownload {
         val resolvedPath = StorageHelper.resolvePathFromDocumentUri(context, docUri)
         if (resolvedPath != null) {
-            // Pindai hanya jika URI SAF dipetakan ke path sistem berkas lokal (bukan content:// URI).
-            scanMediaPath(context, resolvedPath)
             val resolvedFile = File(resolvedPath)
             if (
                 resolvedFile.exists() &&
@@ -486,7 +465,8 @@ object DownloadFileManager {
             outputPath = docUri.toString(),
             fileSize = fallbackSize,
             file = null,
-            displayName = displayName
+            displayName = displayName,
+            scanPath = resolvedPath?.takeIf { File(it).exists() }
         )
     }
 
@@ -547,17 +527,10 @@ object DownloadFileManager {
         }
     }
 
-    internal fun findCompletedMediaFile(stagingDir: File): File? {
-        if (!stagingDir.exists()) return null
-        val mediaFiles = stagingDir.listFiles { file ->
-            file.isFile &&
-                !file.name.endsWith(".part") &&
-                !file.name.endsWith(".aria2") &&
-                !file.name.endsWith(".ytdl") &&
-                !file.name.endsWith(".temp")
-        } ?: return null
-        return mediaFiles.maxByOrNull { it.lastModified() }
-    }
+    private const val MAX_UNIQUE_FILENAME_ATTEMPTS = 10_000
+
+    internal fun findCompletedMediaFile(stagingDir: File): File? =
+        StagingDirectoryManager.findCompletedMediaFile(stagingDir)
 
     /**
      * Memilih nama berkas target unik secara non-destruktif tanpa menimpa berkas yang sudah ada.
@@ -605,15 +578,14 @@ object DownloadFileManager {
             val extSuffix = if (dotIndex > 0) ".${fileName.substring(dotIndex + 1)}" else ""
             val timestamp = timestampProvider()
 
-            var counter = 0
-            while (true) {
+            for (counter in 0 until MAX_UNIQUE_FILENAME_ATTEMPTS) {
                 val suffix = if (counter == 0) "_$timestamp" else "_${timestamp}_$counter"
                 val candidate = File(targetDir, "$nameWithoutExt$suffix$extSuffix")
                 if (candidate.createNewFile()) {
                     return candidate
                 }
-                counter++
             }
+            throw IOException("Unable to reserve unique filename in ${targetDir.absolutePath}")
         }
     }
 
@@ -637,9 +609,10 @@ object DownloadFileManager {
         return totalCopied
     }
 
-    private fun copyAndDelete(
+    private fun copyToFile(
         source: File,
         destination: File,
+        deleteSource: Boolean,
         checkCanceled: () -> Boolean = { false }
     ): File {
         try {
@@ -652,10 +625,12 @@ object DownloadFileManager {
             if (copiedBytes != expectedBytes || destination.length() != expectedBytes) {
                 throw IOException("Incomplete copy to ${destination.absolutePath}")
             }
-            source.delete()
+            if (deleteSource) {
+                source.delete()
+            }
             return destination
         } catch (t: Throwable) {
-            if (destination.exists() && (source.exists() || t is CancellationException)) {
+            if (destination.exists()) {
                 destination.delete()
             }
             throw t
@@ -667,7 +642,8 @@ object DownloadFileManager {
         taskId: String,
         source: File,
         treeUri: Uri,
-        checkCanceled: () -> Boolean
+        checkCanceled: () -> Boolean,
+        deleteSourceOnSuccess: Boolean = true
     ): Uri? {
         var createdDocUri: Uri? = null
         return try {
@@ -701,7 +677,9 @@ object DownloadFileManager {
                 if (checkCanceled()) {
                     throw CancellationException("Download canceled before finalizing SAF document")
                 }
-                source.delete()
+                if (deleteSourceOnSuccess) {
+                    source.delete()
+                }
             }
             docUri
         } catch (ce: CancellationException) {
@@ -718,7 +696,8 @@ object DownloadFileManager {
         context: Context,
         taskId: String,
         source: File,
-        checkCanceled: () -> Boolean
+        checkCanceled: () -> Boolean,
+        deleteSourceOnSuccess: Boolean = true
     ): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
@@ -760,7 +739,9 @@ object DownloadFileManager {
                 if (updatedRows <= 0) {
                     throw IOException("MediaStore failed to publish item: $itemUri")
                 }
-                source.delete()
+                if (deleteSourceOnSuccess) {
+                    source.delete()
+                }
             }
             itemUri
         } catch (ce: CancellationException) {
@@ -788,7 +769,7 @@ object DownloadFileManager {
     }
 
     private fun resolveMimeType(file: File): String {
-        val ext = file.extension.lowercase()
+        val ext = file.extension.lowercase(Locale.ROOT)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         return when {
             mime != null -> mime

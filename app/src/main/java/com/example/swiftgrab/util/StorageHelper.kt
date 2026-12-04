@@ -21,6 +21,9 @@ object StorageHelper {
 
     private const val TAG = "StorageHelper"
     internal const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+    private const val PRIMARY_PREFIX = "primary:"
+    private val SAFE_VOLUME_ID_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+    internal val folderGrantLock = Any()
 
     /**
      * Mempertahankan izin akses URI (persistable URI permission) yang dikembalikan oleh OpenDocumentTree.
@@ -49,17 +52,15 @@ object StorageHelper {
         try {
             val uri = uriString.toUri()
             val resolver = context.contentResolver
-            val persisted = resolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+            val persisted = resolver.persistedUriPermissions.firstOrNull { it.uri == uri } ?: return
             var flags = 0
-            if (persisted?.isReadPermission == true) {
+            if (persisted.isReadPermission) {
                 flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
             }
-            if (persisted?.isWritePermission == true) {
+            if (persisted.isWritePermission) {
                 flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             }
-            if (flags == 0) {
-                flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            }
+            if (flags == 0) return
             resolver.releasePersistableUriPermission(uri, flags)
             Log.d(TAG, "Released persisted URI permission for: $uriString")
         } catch (e: SecurityException) {
@@ -80,7 +81,7 @@ object StorageHelper {
 
     /**
      * Mengonversi tree [Uri] menjadi path sistem berkas absolut jika berasal dari penyedia penyimpanan eksternal.
-     * Untuk penyedia dokumen lain, mengembalikan null agar ekspor memakai aliran SAF.
+     * Tidak membuat direktori di disk sebagai efek samping pembacaan.
      */
     fun resolvePathFromTreeUri(context: Context, treeUri: Uri): String? {
         if (!isExternalStorageDocument(treeUri)) {
@@ -94,14 +95,7 @@ object StorageHelper {
             treeUri.lastPathSegment
         } ?: return null
 
-        val path = resolveDocIdWithContext(context, docId)
-        if (path != null) {
-            val target = File(path)
-            if (target.exists() || target.mkdirs()) {
-                return target.absolutePath
-            }
-        }
-        return path
+        return resolveDocIdWithContext(context, docId)
     }
 
     /**
@@ -127,35 +121,37 @@ object StorageHelper {
     fun saveCustomTreeUri(
         context: Context,
         treeUri: Uri,
-        preferences: com.example.swiftgrab.data.prefs.UserPreferences
+        preferences: com.example.swiftgrab.data.prefs.DownloadPreferences
     ): String? {
-        val previousUri = preferences.getCustomDownloadUri()
-        if (!takePersistablePermission(context, treeUri)) {
-            return null
-        }
-        val path = resolvePathFromTreeUri(context, treeUri)
-        if (path != null) {
-            val target = File(path)
-            if (target.exists() || target.mkdirs()) {
-                val saved = preferences.setCustomDownloadLocation(target.absolutePath, treeUri.toString())
-                if (!saved) {
-                    if (treeUri.toString() != previousUri) {
-                        releasePersistablePermission(context, treeUri.toString())
+        synchronized(folderGrantLock) {
+            val previousUri = preferences.getCustomDownloadUri()
+            if (!takePersistablePermission(context, treeUri)) {
+                return null
+            }
+            val path = resolvePathFromTreeUri(context, treeUri)
+            if (path != null) {
+                val target = File(path)
+                if (target.exists() || target.mkdirs()) {
+                    val saved = preferences.setCustomDownloadLocation(target.absolutePath, treeUri.toString())
+                    if (!saved) {
+                        if (treeUri.toString() != previousUri) {
+                            releasePersistablePermission(context, treeUri.toString())
+                        }
+                        return null
                     }
-                    return null
+                    return target.absolutePath
                 }
-                return target.absolutePath
             }
-        }
-        val displayLabel = getDisplayLabelFromTreeUri(treeUri)
-        val saved = preferences.setCustomDownloadLocation(null, treeUri.toString())
-        if (!saved) {
-            if (treeUri.toString() != previousUri) {
-                releasePersistablePermission(context, treeUri.toString())
+            val displayLabel = getDisplayLabelFromTreeUri(treeUri)
+            val saved = preferences.setCustomDownloadLocation(null, treeUri.toString())
+            if (!saved) {
+                if (treeUri.toString() != previousUri) {
+                    releasePersistablePermission(context, treeUri.toString())
+                }
+                return null
             }
-            return null
+            return displayLabel
         }
-        return displayLabel
     }
 
     /**
@@ -204,47 +200,92 @@ object StorageHelper {
 
     /**
      * Resolusi murni tanpa dependensi Android framework terhadap docId SAF yang sudah didekodekan
-     * oleh [DocumentsContract] ke path berkas fisik tanpa mendekode ulang karakter literal seperti `%2F`.
+     * oleh [DocumentsContract] ke path berkas fisik dengan proteksi path traversal.
      */
     fun resolvePathFromDocumentId(
         docId: String,
         primaryStorageRoot: File,
         externalStorageDirs: List<File> = emptyList()
     ): String? {
-        if (docId.startsWith("primary:", ignoreCase = true)) {
-            val relative = docId.substringAfter("primary:").trimStart('/')
-            val target = if (relative.isNotEmpty()) File(primaryStorageRoot, relative) else primaryStorageRoot
-            return target.absolutePath
+        if (docId.startsWith(PRIMARY_PREFIX, ignoreCase = true)) {
+            val relative = docId.substring(PRIMARY_PREFIX.length).trimStart('/', '\\')
+            return resolveContainmentSafePath(primaryStorageRoot, relative)
         }
 
-        if (docId.contains(":")) {
-            val parts = docId.split(":", limit = 2)
+        if (docId.contains(':')) {
+            val parts = docId.split(':', limit = 2)
             val volumeId = parts[0]
-            val relative = parts.getOrNull(1)?.trimStart('/') ?: ""
+            val relative = parts.getOrNull(1)?.trimStart('/', '\\') ?: ""
+            if (!isSafeVolumeId(volumeId)) return null
 
             // Cek path standar SD Card di /storage/<volumeId>
-            val volumeDir = File("/storage/$volumeId")
+            val volumeDir = File("/storage", volumeId)
             if (volumeDir.exists()) {
-                val target = if (relative.isNotEmpty()) File(volumeDir, relative) else volumeDir
-                return target.absolutePath
+                return resolveContainmentSafePath(volumeDir, relative)
             }
 
-            // Cek externalFilesDirs untuk menemukan volume ID root
+            // Cek externalFilesDirs untuk menemukan volume ID root berdasarkan segmen path
             for (dir in externalStorageDirs) {
-                val abs = dir.absolutePath.replace('\\', '/')
-                if (abs.contains(volumeId)) {
-                    val rootPath = abs.substringBefore("/Android")
-                    val target = if (relative.isNotEmpty()) File(rootPath, relative) else File(rootPath)
-                    return target.absolutePath
+                val normAbs = dir.absolutePath.replace('\\', '/')
+                val rootPath = normAbs.substringBefore("/Android", missingDelimiterValue = "")
+                if (rootPath.isEmpty()) continue
+                val rootName = rootPath.substringAfterLast('/')
+                if (rootName == volumeId || rootName.endsWith("_$volumeId")) {
+                    return resolveContainmentSafePath(File(rootPath), relative)
                 }
             }
+            return null
         }
 
         if (docId.startsWith("/")) {
-            return File(docId).absolutePath
+            val candidate = File(docId)
+            val knownRoots = buildList {
+                add(primaryStorageRoot)
+                externalStorageDirs.forEach { dir ->
+                    val norm = dir.absolutePath.replace('\\', '/')
+                    val rootPath = norm.substringBefore("/Android", missingDelimiterValue = "")
+                    if (rootPath.isNotEmpty()) add(File(rootPath))
+                }
+            }
+            val candidateCanonical = runCatching { candidate.canonicalPath.replace('\\', '/') }.getOrNull() ?: return null
+            val withinKnown = knownRoots.any { root ->
+                val rootCanonical = runCatching { root.canonicalPath.replace('\\', '/').trimEnd('/') }.getOrNull()
+                    ?: return@any false
+                candidateCanonical == rootCanonical || candidateCanonical.startsWith("$rootCanonical/")
+            }
+            if (withinKnown) {
+                return candidate.absolutePath
+            }
         }
 
         return null
+    }
+
+    private fun isSafeVolumeId(volumeId: String): Boolean {
+        return volumeId.isNotBlank() &&
+            volumeId != "." &&
+            volumeId != ".." &&
+            SAFE_VOLUME_ID_REGEX.matches(volumeId)
+    }
+
+    private fun resolveContainmentSafePath(root: File, relative: String): String? {
+        if (relative.isEmpty()) return root.absolutePath
+        val normalizedRel = relative.replace('\\', '/')
+        if (normalizedRel.split('/').any { it == ".." }) {
+            return null
+        }
+        val target = File(root, relative)
+        return try {
+            val rootCanonical = root.canonicalPath.replace('\\', '/').trimEnd('/')
+            val targetCanonical = target.canonicalPath.replace('\\', '/')
+            if (targetCanonical == rootCanonical || targetCanonical.startsWith("$rootCanonical/")) {
+                target.absolutePath
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -257,15 +298,20 @@ object StorageHelper {
             treeUri.lastPathSegment
         } ?: treeUri.toString()
 
+        if (!isExternalStorageDocument(treeUri)) {
+            val clean = docId.substringAfterLast('/').trim()
+            return clean.ifBlank { treeUri.authority ?: treeUri.toString() }
+        }
+
         return when {
-            docId.startsWith("primary:", ignoreCase = true) -> {
-                val rel = docId.substringAfter("primary:").trimStart('/')
+            docId.startsWith(PRIMARY_PREFIX, ignoreCase = true) -> {
+                val rel = docId.substring(PRIMARY_PREFIX.length).trimStart('/', '\\')
                 if (rel.isEmpty()) "Penyimpanan Utama" else "Penyimpanan Utama / $rel"
             }
-            docId.contains(":") -> {
-                val parts = docId.split(":", limit = 2)
+            docId.contains(':') -> {
+                val parts = docId.split(':', limit = 2)
                 val vol = parts[0]
-                val rel = parts.getOrNull(1)?.trimStart('/') ?: ""
+                val rel = parts.getOrNull(1)?.trimStart('/', '\\') ?: ""
                 if (rel.isEmpty()) "Kartu SD ($vol)" else "Kartu SD ($vol) / $rel"
             }
             else -> docId

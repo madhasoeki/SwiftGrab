@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">SwiftGrab</string>
-    <string name="download_channel_name">Download Progress</string>
-    <string name="download_channel_description">Shows active download progress, speed, and status</string>
-    <string name="notification_channel_completed_name">Download Completed</string>
-    <string name="notification_channel_completed_description">Notifies when downloads finish or fail</string>
+    <string name="download_channel_name">Progres Unduhan</string>
+    <string name="download_channel_description">Menampilkan progres, kecepatan, dan status unduhan aktif</string>
+    <string name="notification_channel_completed_name">Unduhan Selesai &amp; Gagal</string>
+    <string name="notification_channel_completed_description">Memberi tahu saat unduhan selesai atau gagal</string>
     <string name="notification_channel_updates_name">Pembaruan Aplikasi</string>
     <string name="notification_channel_updates_description">Menampilkan notifikasi ketika versi baru SwiftGrab tersedia</string>
     <string name="action_pause">Jeda</string>
@@ -15,6 +15,13 @@
     <string name="download_paused">Unduhan dijeda</string>
     <string name="download_completed">Unduhan selesai</string>
     <string name="download_failed">Unduhan gagal</string>
+    <string name="notification_eta_remaining"> • Sisa %s</string>
+    <string name="notification_default_task_title">Tugas unduhan</string>
+    <string name="action_retry">Coba Lagi</string>
+    <plurals name="notification_multi_downloading_title">
+        <item quantity="one">Mengunduh %1$d berkas • %2$d%%</item>
+        <item quantity="other">Mengunduh %1$d berkas • %2$d%%</item>
+    </plurals>
 
     <!-- Zero-Paste & Quick Settings Tile -->
     <string name="tile_quick_download">Unduh dari Klip</string>
@@ -26,8 +33,18 @@
     <string name="format_sheet_loading_metadata">Mengambil info media…</string>
     <string name="format_sheet_metadata_unavailable">Pratinjau tidak tersedia, siap diunduh</string>
     <string name="btn_start_download">Mulai Unduh</string>
-    <string name="btn_start_batch_download">Unduh %d Tautan</string>
+    <plurals name="btn_start_batch_download">
+        <item quantity="other">Unduh %d Tautan</item>
+    </plurals>
     <string name="btn_cancel">Batal</string>
+
+    <!-- Presets -->
+    <string name="preset_best_video_title">Video (MP4 Terbaik)</string>
+    <string name="preset_best_video_subtitle">Resolusi tertinggi hingga 1080p/4K</string>
+    <string name="preset_data_saver_title">Hemat Kuota (720p/480p)</string>
+    <string name="preset_data_saver_subtitle">Ukuran ringkas untuk menghemat kuota</string>
+    <string name="preset_audio_only_title">Audio Saja (MP3)</string>
+    <string name="preset_audio_only_subtitle">Audio MP3 berkualitas tinggi + thumbnail</string>
 
     <!-- UI MainScreen & Components -->
     <string name="engine_ready">yt-dlp siap</string>
@@ -37,13 +54,19 @@
     <string name="filter_completed">Selesai</string>
     <string name="filter_failed">Gagal</string>
     <string name="empty_title">Belum Ada Unduhan</string>
+    <string name="empty_filtered_title">Tidak ada unduhan di kategori %s</string>
     <string name="empty_desc">Bagikan tautan dari aplikasi mana saja ke SwiftGrab, atau salin tautan lalu buka aplikasi ini untuk mengunduh otomatis.</string>
     <string name="btn_manual_link">+ Tautan Manual</string>
     <string name="manual_dialog_title">Tambah Unduhan Manual</string>
+    <string name="manual_url_label">Tautan URL</string>
     <string name="manual_dialog_hint">Tempel satu atau beberapa tautan (http/https)</string>
     <string name="manual_dialog_batch_helper">Pisahkan per baris untuk mengunduh beberapa tautan sekaligus</string>
-    <string name="manual_dialog_batch_count">%d tautan valid terdeteksi (unduhan batch)</string>
+    <plurals name="manual_dialog_batch_count">
+        <item quantity="other">%d tautan valid terdeteksi (unduhan batch)</item>
+    </plurals>
     <string name="manual_dialog_error">Tautan tidak valid atau kosong</string>
+    <string name="cd_paste_clipboard">Tempel dari clipboard</string>
+    <string name="toast_manual_clipboard_empty">Papan klip kosong atau tidak dapat dibaca</string>
     <string name="clipboard_banner_title">Tautan terdeteksi di papan klip</string>
     <string name="btn_download_video">Unduh Video</string>
     <string name="btn_download_audio">Unduh Audio</string>
@@ -51,7 +74,6 @@
     <string name="settings_share_mode">Mode Berbagi (Share Sheet)</string>
     <string name="settings_one_tap">Mode Instan / 1-Ketukan (Default)</string>
     <string name="settings_one_tap_desc">Unduh langsung di latar belakang tanpa membuka aplikasi</string>
-    <string name="settings_format_sheet">Mode Lembar Format Cepat</string>
     <string name="settings_format_sheet_desc">Pilih preset format video/audio setiap kali membagikan tautan</string>
     <string name="settings_default_preset">Preset Format Bawaan</string>
     <string name="settings_auto_clipboard">Deteksi Papan Klip Otomatis</string>
@@ -65,16 +87,28 @@
     <string name="toast_storage_dir_reset_error">Gagal mengembalikan folder penyimpanan ke default.</string>
     <string name="toast_storage_dir_error">Gagal mempertahankan izin akses ke folder yang dipilih.</string>
     <string name="toast_legacy_storage_denied">Izin penyimpanan ditolak. Pilih folder penyimpanan agar unduhan dapat disimpan.</string>
+    <string name="toast_no_app_to_open_file">Tidak ada aplikasi untuk memutar berkas ini</string>
+    <string name="toast_open_file_failed">Gagal membuka berkas</string>
+    <string name="toast_file_not_found">Berkas tidak ditemukan di penyimpanan</string>
+    <string name="toast_share_file_failed">Gagal membagikan berkas</string>
+    <string name="share_chooser_title">Bagikan berkas via</string>
     <string name="settings_ytdlp_update">Pembaruan Ekstraktor (yt-dlp)</string>
     <string name="settings_ytdlp_version">Versi yt-dlp: %s</string>
+    <string name="ytdlp_version_unknown">Menunggu inisialisasi…</string>
     <string name="btn_check_ytdlp_update">Periksa Pembaruan yt-dlp</string>
     <string name="ytdlp_updating">Memeriksa dan memperbarui yt-dlp…</string>
     <string name="ytdlp_update_success">Pembaruan berhasil! Versi terbaru: %s</string>
     <string name="ytdlp_update_error">Gagal memperbarui: %s</string>
     <string name="error_dialog_title">Detail Kesalahan Unduhan</string>
+    <string name="error_dialog_empty">Tidak ada log kesalahan yang tercatat.</string>
+    <string name="error_dialog_task_title">Tugas: %s</string>
+    <string name="toast_error_copied">Log kesalahan disalin ke papan klip</string>
     <string name="btn_copy">Salin</string>
     <string name="btn_close">Tutup</string>
     <string name="btn_clear_completed">Bersihkan Riwayat Selesai</string>
+    <string name="clear_completed_title">Bersihkan Riwayat Selesai?</string>
+    <string name="clear_completed_message">Semua daftar unduhan yang sudah selesai akan dihapus dari riwayat. Berkas yang tersimpan di perangkat tidak akan dihapus.</string>
+    <string name="clear_completed_confirm">Bersihkan</string>
     <string name="cd_pause">Jeda unduhan</string>
     <string name="cd_resume">Lanjutkan unduhan</string>
     <string name="cd_cancel">Batalkan unduhan</string>
@@ -86,19 +120,38 @@
     <string name="cd_settings">Pengaturan</string>
     <string name="cd_dismiss">Tutup banner</string>
 
+    <!-- Task Card Status & Errors -->
+    <string name="task_status_paused">Dijeda • %d%%</string>
+    <string name="task_status_completed">Selesai</string>
+    <string name="task_status_completed_size">Selesai • %s</string>
+    <string name="task_status_failed">Gagal • %s</string>
+    <string name="task_status_canceled">Dibatalkan</string>
+    <string name="task_status_queued">Menunggu antrean…</string>
+    <string name="task_error_generic">Terjadi kesalahan</string>
+    <string name="task_error_no_video">Bukan video / tweet tanpa video</string>
+    <string name="task_error_unavailable">Video tidak tersedia / dihapus</string>
+    <string name="task_error_private">Video bersifat privat</string>
+    <string name="task_error_login_required">Perlu login / dibatasi usia</string>
+    <string name="task_error_404">Konten tidak ditemukan (404)</string>
+    <string name="task_error_403">Akses ditolak (403)</string>
+    <string name="task_error_network">Koneksi internet bermasalah</string>
+
     <!-- X / Twitter Login & Cookies -->
     <string name="x_login_title">Masuk ke Akun X</string>
     <string name="x_login_subtitle">Halaman resmi x.com (Sandi aman)</string>
     <string name="x_login_save_btn">Simpan &amp; Selesai</string>
     <string name="x_login_success">Cookies akun X berhasil disimpan!</string>
+    <string name="x_login_missing_auth">Belum ada sesi login (auth_token) yang terdeteksi. Silakan login terlebih dahulu.</string>
     <string name="x_login_auth_detected">Sesi login terdeteksi! Tekan \'Simpan &amp; Selesai\'</string>
-    <string name="x_login_hint">Silakan login di halaman resmi X di bawah. SwiftGrab hanya menyimpan session cookies agar bisa mengunduh video 18+ / sensitif.</string>
     <string name="x_account_section_title">Akun X (Twitter)</string>
     <string name="x_account_status_logged_in">Cookies Aktif</string>
     <string name="x_account_status_not_logged_in">Belum Masuk</string>
+    <string name="x_status_active">Aktif</string>
+    <string name="x_status_guest">Tamu</string>
     <string name="x_account_desc_logged_in">Cookies tersimpan di penyimpanan privat. Video sensitif &amp; dibatasi usia di X dapat diunduh.</string>
     <string name="x_account_desc_not_logged_in">Masuk ke akun X untuk mengunduh video yang dibatasi usia atau berlabel konten sensitif.</string>
     <string name="btn_x_login">Masuk ke Akun X</string>
+    <string name="btn_x_relogin">Login Ulang</string>
     <string name="btn_x_logout">Hapus Cookies / Keluar</string>
     <string name="toast_x_logout_success">Cookies akun X telah dihapus</string>
 
@@ -107,6 +160,7 @@
     <string name="settings_app_version">Versi terpasang: v%s</string>
     <string name="btn_check_app_update">Periksa Update Aplikasi</string>
     <string name="app_update_checking">Memeriksa rilis terbaru di GitHub…</string>
+    <string name="app_update_available_btn">Update tersedia: v%s (Ketuk untuk melihat)</string>
     <string name="app_update_up_to_date">SwiftGrab sudah versi terbaru (v%s)</string>
     <string name="app_update_error">Gagal memeriksa pembaruan: %s</string>
     <string name="update_dialog_title">Update Tersedia: v%s</string>
@@ -114,19 +168,27 @@
     <string name="update_dialog_later">Nanti</string>
     <string name="update_dialog_open_github">Buka di GitHub</string>
     <string name="update_dialog_download_install">Unduh &amp; Install Sekarang</string>
+    <string name="update_dialog_downloading">Mengunduh…</string>
+    <string name="update_dialog_waiting">Menunggu…</string>
     <string name="update_dialog_install_now">Install Sekarang</string>
     <string name="update_dialog_allow_install">Izinkan &amp; Install</string>
     <string name="update_dialog_retry">Coba Unduh Lagi</string>
     <string name="update_downloading_desc">Mengunduh berkas APK pembaruan…</string>
+    <string name="update_paused_desc">Unduhan APK dijeda (menunggu jaringan)…</string>
     <string name="update_permission_required_desc">Aktifkan izin \"Install aplikasi tidak dikenal\" untuk SwiftGrab agar dapat memasang pembaruan.</string>
     <string name="update_ready_to_install_desc">Berkas APK siap dipasang. Ketuk Install Sekarang jika pemasang sistem tidak terbuka otomatis.</string>
     <string name="update_notification_text">Versi baru SwiftGrab tersedia. Ketuk untuk mengunduh &amp; memasang.</string>
     <string name="toast_storage_permission_needed">Izin penyimpanan diperlukan untuk menyimpan langsung ke folder Download/SwiftGrab, atau pilih folder lewat Pengaturan.</string>
+    <string name="toast_service_start_failed">Tidak dapat memulai layanan unduhan di latar belakang. Coba lagi dari aplikasi.</string>
+    <string name="notification_service_start_failed_title">Layanan unduhan tidak dapat dimulai</string>
+    <string name="notification_service_start_failed_desc">Ketuk untuk membuka SwiftGrab dan melanjutkan tindakan.</string>
+    <string name="x_login_save_failed">Gagal menyimpan sesi cookie X ke penyimpanan.</string>
+    <string name="toast_update_installer_failed">Tidak dapat membuka pemasang APK sistem.</string>
+    <string name="toast_update_settings_failed">Tidak dapat membuka pengaturan izin instalasi aplikasi.</string>
+    <string name="toast_update_browser_failed">Tidak dapat membuka tautan rilis di browser.</string>
 
     <!-- Brand Identity & Empty State Hints -->
-    <string name="cd_brand_logo">Logo SwiftGrab</string>
     <string name="brand_tagline">Tangkap media instan tanpa iklan</string>
     <string name="empty_feature_one_tap">Bagikan 1-Ketukan dari aplikasi mana saja</string>
     <string name="empty_feature_clipboard">Deteksi otomatis tautan di papan klip</string>
-    <string name="btn_ytdlp_check_short">Periksa Update</string>
 </resources>

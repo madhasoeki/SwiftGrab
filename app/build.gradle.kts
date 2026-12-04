@@ -1,8 +1,45 @@
+import com.android.build.api.variant.FilterConfiguration
+import org.gradle.api.Action
+import org.gradle.api.GradleException
+import org.gradle.api.Task
+
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.plugin.compose")
-    id("com.google.devtools.ksp")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.ksp)
 }
+
+val releaseVersionNameProp = providers.gradleProperty("releaseVersionName").orElse("0.0.6")
+val releaseVersionCodeProp = providers.gradleProperty("releaseVersionCode")
+    .map { it.toIntOrNull() ?: 6 }
+    .orElse(6)
+val enableAbiSplitsProp = providers.gradleProperty("enableAbiSplits")
+    .map { it.toBoolean() }
+    .orElse(false)
+val allowDebugReleaseSigningProp = providers.gradleProperty("allowDebugReleaseSigning")
+    .map { it.toBoolean() }
+    .orElse(false)
+
+val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+
+val keystorePathValue = providers.environmentVariable("KEYSTORE_PATH").orNull
+val keystorePasswordValue = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
+val keyAliasValue = providers.environmentVariable("KEY_ALIAS").orNull
+val keyPasswordValue = providers.environmentVariable("KEY_PASSWORD").orNull
+
+val keystoreFile = if (!keystorePathValue.isNullOrBlank()) file(keystorePathValue) else null
+val hasValidReleaseKeystore = keystoreFile != null &&
+    keystoreFile.exists() &&
+    keystoreFile.isFile &&
+    keystoreFile.length() > 0L &&
+    !keystorePasswordValue.isNullOrBlank() &&
+    !keyAliasValue.isNullOrBlank() &&
+    !keyPasswordValue.isNullOrBlank()
+
+val allowDebugReleaseSigning = allowDebugReleaseSigningProp.get()
+val baseVersionCode = releaseVersionCodeProp.get()
 
 android {
     namespace = "com.example.swiftgrab"
@@ -12,15 +49,15 @@ android {
         applicationId = "com.example.swiftgrab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.0.6"
+        versionCode = baseVersionCode
+        versionName = releaseVersionNameProp.get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     splits {
         abi {
-            isEnable = true
+            isEnable = enableAbiSplitsProp.get() || isReleaseTaskRequested
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = true
@@ -29,23 +66,9 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH")
-            val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
-            val keyAliasValue = System.getenv("KEY_ALIAS")
-            val keyPasswordValue = System.getenv("KEY_PASSWORD")
-
-            val keystoreFile = if (!keystorePath.isNullOrBlank()) file(keystorePath) else null
-            val hasValidKeystore = keystoreFile != null &&
-                keystoreFile.exists() &&
-                keystoreFile.isFile &&
-                keystoreFile.length() > 0L &&
-                !keystorePassword.isNullOrBlank() &&
-                !keyAliasValue.isNullOrBlank() &&
-                !keyPasswordValue.isNullOrBlank()
-
-            if (hasValidKeystore) {
+            if (hasValidReleaseKeystore && keystoreFile != null) {
                 storeFile = keystoreFile
-                storePassword = keystorePassword
+                storePassword = keystorePasswordValue
                 keyAlias = keyAliasValue
                 keyPassword = keyPasswordValue
             }
@@ -60,16 +83,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            val releaseSigning = signingConfigs.findByName("release")
-            val hasValidReleaseKeystore = releaseSigning?.storeFile?.let {
-                it.exists() && it.isFile && it.length() > 0L
-            } == true &&
-                !releaseSigning.storePassword.isNullOrBlank() &&
-                !releaseSigning.keyAlias.isNullOrBlank() &&
-                !releaseSigning.keyPassword.isNullOrBlank()
-
             signingConfig = if (hasValidReleaseKeystore) {
-                releaseSigning
+                signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
@@ -102,49 +117,96 @@ android {
     }
 }
 
+val abiVersionOffsets = mapOf(
+    "armeabi-v7a" to 1,
+    "arm64-v8a" to 2,
+    "x86_64" to 3
+)
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        variant.outputs.forEach { output ->
+            val abiFilter = output.filters.find {
+                it.filterType == FilterConfiguration.FilterType.ABI
+            }
+            val offset = abiFilter?.identifier?.let { abiVersionOffsets[it] } ?: 0
+            val versionCodeValue = if (hasValidReleaseKeystore) {
+                baseVersionCode * 10 + offset
+            } else {
+                baseVersionCode
+            }
+            output.versionCode.set(versionCodeValue)
+        }
+    }
+}
+
+private class RequireReleaseSigningAction(
+    private val releaseSigningGuarded: Boolean
+) : Action<Task> {
+    override fun execute(task: Task) {
+        if (releaseSigningGuarded) {
+            throw GradleException(
+                "Release keystore is missing or invalid. Configure KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD, or pass -PallowDebugReleaseSigning=true for local verification."
+            )
+        }
+    }
+}
+
+val isReleaseSigningGuarded = !hasValidReleaseKeystore && !allowDebugReleaseSigning
+tasks.matching { task ->
+    when (task.name) {
+        "validateSigningRelease",
+        "packageRelease",
+        "assembleRelease",
+        "bundleRelease" -> true
+        else -> false
+    }
+}.configureEach {
+    doFirst(RequireReleaseSigningAction(isReleaseSigningGuarded))
+}
+
 dependencies {
     // youtubedl-android, ffmpeg, & aria2c
-    val ytdlpVersion = "0.18.1"
-    implementation("io.github.junkfood02.youtubedl-android:library:$ytdlpVersion")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$ytdlpVersion")
-    implementation("io.github.junkfood02.youtubedl-android:aria2c:$ytdlpVersion")
+    implementation(libs.youtubedl.library)
+    implementation(libs.youtubedl.ffmpeg)
+    implementation(libs.youtubedl.aria2c)
 
     // AndroidX & Lifecycle
-    implementation("androidx.core:core-ktx:1.19.1")
-    implementation("androidx.activity:activity-compose:1.10.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     // Jetpack Compose & Material 3
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
-    implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.coil.compose)
 
     // Room Database
-    val roomVersion = "2.8.5"
-    implementation("androidx.room:room-runtime:$roomVersion")
-    implementation("androidx.room:room-ktx:$roomVersion")
-    ksp("androidx.room:room-compiler:$roomVersion")
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
 
     // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation(libs.kotlinx.coroutines.android)
 
     // Testing
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
-    testImplementation("org.json:json:20260814")
-    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("androidx.test:core-ktx:1.6.1")
-    testImplementation("androidx.test.ext:junit-ktx:1.2.1")
-    testImplementation("org.robolectric:robolectric:4.17")
-    debugImplementation("androidx.compose.ui:ui-tooling")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.org.json)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.core.ktx)
+    testImplementation(libs.androidx.test.ext.junit.ktx)
+    testImplementation(libs.androidx.room.testing)
+    testImplementation(libs.robolectric)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 ksp {

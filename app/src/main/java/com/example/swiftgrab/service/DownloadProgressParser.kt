@@ -13,16 +13,16 @@ data class ParsedProgress(
 
 object DownloadProgressParser {
 
-    private val YT_DLP_SPEED_PATTERN = Pattern.compile("""at\s+([0-9.]+\s*[KMGT]?i?B/s)""", Pattern.CASE_INSENSITIVE)
-    private val ARIA2C_SPEED_PATTERN = Pattern.compile("""DL:([0-9.]+\s*[KMGT]?i?B(?:/s)?)""", Pattern.CASE_INSENSITIVE)
-    private val GENERAL_SPEED_PATTERN = Pattern.compile("""\b([0-9.]+\s*[KMGT]?i?B/s)\b""", Pattern.CASE_INSENSITIVE)
+    private val YT_DLP_SPEED_PATTERN = Pattern.compile("""at\s+([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B/s)""", Pattern.CASE_INSENSITIVE)
+    private val ARIA2C_SPEED_PATTERN = Pattern.compile("""DL:([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B(?:/s)?)""", Pattern.CASE_INSENSITIVE)
+    private val GENERAL_SPEED_PATTERN = Pattern.compile("""\b([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B/s)\b""", Pattern.CASE_INSENSITIVE)
 
     private val YT_DLP_TOTAL_BYTES_PATTERN = Pattern.compile(
-        """\bof\s+~?\s*([0-9.]+\s*[KMGT]?i?B)""",
+        """\bof\s+~?\s*([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B)""",
         Pattern.CASE_INSENSITIVE
     )
     private val ARIA2C_BYTES_PATTERN = Pattern.compile(
-        """([0-9.]+\s*[KMGT]?i?B)/([0-9.]+\s*[KMGT]?i?B)""",
+        """([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B)/([0-9]+(?:\.[0-9]+)?\s*[KMGT]?i?B)""",
         Pattern.CASE_INSENSITIVE
     )
 
@@ -41,21 +41,36 @@ object DownloadProgressParser {
         callbackEtaSeconds: Long,
         rawLine: String,
         lastKnownTotalBytes: Long = 0L,
-        lastKnownDownloadedBytes: Long = 0L
+        lastKnownDownloadedBytes: Long = 0L,
+        lastKnownProgress: Float = 0f
     ): ParsedProgress {
-        var progress = if (callbackProgress > 0f) callbackProgress else parsePercent(rawLine)
+        val progressLine = isProgressLine(rawLine)
+        val parsedPercent = if (progressLine) parsePercentOrNull(rawLine) else null
+        val hasFreshProgress = parsedPercent != null || callbackProgress >= 0f
+
+        var progress = when {
+            parsedPercent != null -> parsedPercent
+            callbackProgress >= 0f -> callbackProgress
+            else -> lastKnownProgress
+        }
         if (progress < 0f) progress = 0f
         if (progress > 100f) progress = 100f
 
-        val speed = parseSpeed(rawLine)
-        val eta = formatEta(callbackEtaSeconds, rawLine)
+        val speed = if (progressLine) parseSpeed(rawLine) else ""
+        val eta = if (callbackEtaSeconds > 0L || progressLine) {
+            formatEta(callbackEtaSeconds, rawLine)
+        } else {
+            ""
+        }
 
-        var (downloadedBytes, totalBytes) = parseBytes(rawLine)
+        var (downloadedBytes, totalBytes) = if (progressLine) parseBytes(rawLine) else Pair(0L, 0L)
         if (totalBytes <= 0L && lastKnownTotalBytes > 0L) {
             totalBytes = lastKnownTotalBytes
         }
         if (downloadedBytes <= 0L) {
-            if (totalBytes > 0L && progress > 0f) {
+            if (!hasFreshProgress && lastKnownDownloadedBytes > 0L) {
+                downloadedBytes = lastKnownDownloadedBytes
+            } else if (totalBytes > 0L && progress > 0f) {
                 downloadedBytes = (totalBytes * (progress / 100f)).toLong()
             } else if (lastKnownDownloadedBytes > 0L) {
                 downloadedBytes = lastKnownDownloadedBytes
@@ -69,6 +84,41 @@ object DownloadProgressParser {
             speed = speed,
             eta = eta
         )
+    }
+
+    internal fun isProgressLine(rawLine: String): Boolean {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.US)
+        if (
+            lower.startsWith("[debug]") ||
+            lower.startsWith("[info]") ||
+            lower.startsWith("[merger]") ||
+            lower.startsWith("[ffmpeg]") ||
+            lower.startsWith("[extractaudio]") ||
+            lower.startsWith("[metadata]") ||
+            lower.startsWith("[embedthumbnail]") ||
+            lower.startsWith("deleting original file") ||
+            lower.contains("destination:")
+        ) {
+            return false
+        }
+        if (lower.startsWith("[download]") && !lower.contains("destination:")) {
+            return PERCENT_PATTERN.matcher(trimmed).find() ||
+                YT_DLP_TOTAL_BYTES_PATTERN.matcher(trimmed).find() ||
+                YT_DLP_SPEED_PATTERN.matcher(trimmed).find()
+        }
+        if (trimmed.startsWith("[#")) {
+            return true
+        }
+        return ARIA2C_BYTES_PATTERN.matcher(trimmed).find() ||
+            YT_DLP_SPEED_PATTERN.matcher(trimmed).find() ||
+            ARIA2C_SPEED_PATTERN.matcher(trimmed).find() ||
+            (PERCENT_PATTERN.matcher(trimmed).find() && (
+                GENERAL_SPEED_PATTERN.matcher(trimmed).find() ||
+                    ETA_PATTERN.matcher(trimmed).find() ||
+                    ARIA2C_ETA_PATTERN.matcher(trimmed).find()
+                ))
     }
 
     fun parseSpeed(line: String): String {
@@ -110,11 +160,15 @@ object DownloadProgressParser {
     }
 
     fun parsePercent(line: String): Float {
+        return parsePercentOrNull(line) ?: 0f
+    }
+
+    private fun parsePercentOrNull(line: String): Float? {
         val matcher = PERCENT_PATTERN.matcher(line)
         if (matcher.find()) {
-            return matcher.group(1)?.toFloatOrNull() ?: 0f
+            return matcher.group(1)?.toFloatOrNull()
         }
-        return 0f
+        return null
     }
 
     fun formatEta(etaSeconds: Long, line: String): String {
@@ -200,6 +254,7 @@ class UpdateThrottler(
     private var lastUpdateMs: Long = 0L
     private var hasEmitted: Boolean = false
 
+    @Synchronized
     fun shouldUpdate(force: Boolean = false): Boolean {
         val now = nowProvider()
         if (force || !hasEmitted || now - lastUpdateMs >= minIntervalMs) {
@@ -210,6 +265,7 @@ class UpdateThrottler(
         return false
     }
 
+    @Synchronized
     fun reset() {
         lastUpdateMs = 0L
         hasEmitted = false

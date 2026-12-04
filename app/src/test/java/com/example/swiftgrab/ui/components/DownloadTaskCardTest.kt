@@ -248,7 +248,7 @@ class DownloadTaskCardTest {
     }
 
     @Test
-    fun `canceled task displays canceled label and retry, error info, and delete actions`() {
+    fun `canceled task without error hides error info and invokes retry`() {
         var retriedTask: DownloadTaskEntity? = null
 
         val task = DownloadTaskEntity(
@@ -265,9 +265,70 @@ class DownloadTaskCardTest {
 
         composeTestRule.onNodeWithText("Dibatalkan").assertIsDisplayed()
         composeTestRule.onNodeWithContentDescription("Coba lagi unduhan").performClick()
-        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").assertDoesNotExist()
         composeTestRule.onNodeWithContentDescription("Hapus tugas").assertIsDisplayed()
 
         assertEquals(task, retriedTask)
+    }
+
+    @Test
+    fun `canceled task with error message displays error info button`() {
+        var inspectedTask: DownloadTaskEntity? = null
+
+        val task = DownloadTaskEntity(
+            id = "task-canceled-error",
+            url = "https://youtube.com/watch?v=6b",
+            title = "Canceled Clip With Error",
+            status = DownloadStatus.CANCELED,
+            errorMessage = "Dibatalkan oleh sistem"
+        )
+
+        renderCard(
+            task = task,
+            onShowError = { inspectedTask = it }
+        )
+
+        composeTestRule.onNodeWithText("Dibatalkan").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Lihat alasan kegagalan").performClick()
+        assertEquals(task, inspectedTask)
+    }
+
+    @Test
+    fun `failed task preserves first diagnostic line and ignores 403 inside video IDs`() {
+        val taskWithVideoId403 = DownloadTaskEntity(
+            id = "task-err-id403",
+            url = "https://youtube.com/watch?v=AbC403dEfGh",
+            title = "Video 403 ID",
+            status = DownloadStatus.FAILED,
+            errorMessage = "ERROR: [youtube] AbC403dEfGh: Unable to extract uploader ID"
+        )
+        renderCard(task = taskWithVideoId403)
+        composeTestRule.onNodeWithText("Gagal • Unable to extract uploader ID").assertIsDisplayed()
+    }
+
+    @Test
+    fun `failed task shows first line before hint line`() {
+        val multilineErrorTask = DownloadTaskEntity(
+            id = "task-err-multiline",
+            url = "https://youtube.com/watch?v=err2",
+            title = "Permission Failure",
+            status = DownloadStatus.FAILED,
+            errorMessage = "Could not save download\nHint: check permissions"
+        )
+        renderCard(task = multilineErrorTask)
+        composeTestRule.onNodeWithText("Gagal • Could not save download").assertIsDisplayed()
+    }
+
+    @Test
+    fun `failed task preserves non-extractor diagnostic subject before colon`() {
+        val unsupportedUrlTask = DownloadTaskEntity(
+            id = "task-err-subject",
+            url = "https://example.com/video",
+            title = "Unsupported Subject",
+            status = DownloadStatus.FAILED,
+            errorMessage = "ERROR: Unsupported URL: https://example.com/video"
+        )
+        renderCard(task = unsupportedUrlTask)
+        composeTestRule.onNodeWithText("Gagal • Unsupported URL: https://example.com/video").assertIsDisplayed()
     }
 }

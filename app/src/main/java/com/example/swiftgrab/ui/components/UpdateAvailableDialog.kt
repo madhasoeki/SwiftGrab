@@ -43,6 +43,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -171,38 +174,6 @@ internal fun UpdateAvailableDialogContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Text(
-                    text = stringResource(R.string.update_dialog_changelog_label),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 72.dp, max = 190.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp)
-                    ) {
-                        Text(
-                            text = updateInfo.changelog,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
                 when (effectiveDownloadState) {
                     is ApkDownloadState.Downloading -> {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -243,7 +214,11 @@ internal fun UpdateAvailableDialogContent(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = stringResource(R.string.update_downloading_desc),
+                                text = if (effectiveDownloadState.isPaused) {
+                                    stringResource(R.string.update_paused_desc)
+                                } else {
+                                    stringResource(R.string.update_downloading_desc)
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
@@ -258,7 +233,7 @@ internal fun UpdateAvailableDialogContent(
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -293,6 +268,37 @@ internal fun UpdateAvailableDialogContent(
                         )
                     }
                     ApkDownloadState.Idle -> Unit
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Text(
+                    text = stringResource(R.string.update_dialog_changelog_label),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = updateInfo.changelog,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -368,10 +374,15 @@ internal fun UpdateAvailableDialogContent(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (effectiveDownloadState is ApkDownloadState.Failed) {
-                                    stringResource(R.string.update_dialog_retry)
-                                } else {
-                                    stringResource(R.string.update_dialog_download_install)
+                                text = when {
+                                    (effectiveDownloadState as? ApkDownloadState.Downloading)?.isPaused == true -> {
+                                        stringResource(R.string.update_dialog_waiting)
+                                    }
+                                    isDownloading -> stringResource(R.string.update_dialog_downloading)
+                                    effectiveDownloadState is ApkDownloadState.Failed -> {
+                                        stringResource(R.string.update_dialog_retry)
+                                    }
+                                    else -> stringResource(R.string.update_dialog_download_install)
                                 },
                                 style = MaterialTheme.typography.labelLarge
                             )
@@ -450,7 +461,9 @@ private fun StatusNoticeBanner(
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
         border = BorderStroke(1.dp, borderColor),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

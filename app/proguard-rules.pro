@@ -1,22 +1,17 @@
-# Proguard rules for SwiftGrab
-
-# Turn off obfuscation to protect youtubedl-android, yt-dlp metadata serialization, JNI, and process execution
+# Keep method/class names readable to protect youtubedl-android JNI & Jackson reflection
 -dontobfuscate
 
-# Keep youtubedl-android, ffmpeg, aria2c, and common classes
--keep class com.yausername.** { *; }
+# Preserve youtubedl-android, ffmpeg, and aria2c JNI / Python wrapper classes
+-keep class com.yausername.youtubedl_android.** { *; }
+-keep class com.yausername.ffmpeg.** { *; }
+-keep class com.yausername.aria2c.** { *; }
 
-# Keep Apache Commons Compress and IO for native binary zip extraction
--keep class org.apache.commons.compress.** { *; }
--keep class org.apache.commons.io.** { *; }
+# Preserve Jackson annotations & reflective deserializers used by youtubedl-android
+-keep class com.fasterxml.jackson.** { *; }
+
+# Suppress optional/desktop/server references from transitive libraries
+-dontwarn com.fasterxml.jackson.**
 -dontwarn org.apache.commons.compress.**
 -dontwarn org.apache.commons.io.**
-
-# Keep Jackson JSON deserialization for yt-dlp metadata
--keep class com.fasterxml.jackson.** { *; }
--dontwarn java.beans.**
--dontwarn javax.xml.**
--dontwarn org.w3c.dom.bootstrap.**
-
-# Room
--keep class * extends androidx.room.RoomDatabase
+-dontwarn javax.naming.**
+-dontwarn java.awt.**
