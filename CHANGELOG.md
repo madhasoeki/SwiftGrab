@@ -8,6 +8,9 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id-ID/1.1.0/) dan
 
 ## [Unreleased]
 
+### Diubah
+- Pembaruan Jetpack Compose ke BOM 2026.12.00 dan `compileSdk` ke 37.2; kompilasi dari sumber kini membutuhkan Android SDK Platform 37.2.
+
 ## [0.0.7] - 2026-12-04
 
 ### Ditambahkan

@@ -97,7 +97,11 @@ dependencyResolutionManagement {
 // Di app/build.gradle.kts:
 android {
     namespace = "com.example.swiftgrab"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.example.swiftgrab"
